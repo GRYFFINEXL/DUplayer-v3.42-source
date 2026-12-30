@@ -1,0 +1,66 @@
+断言总数 64 | 通过 64 | 失败 0
+  PASS  沉浸状态跨页面保持
+  PASS  沉浸切换按钮存在
+  PASS  Hero 轮播可收起
+  PASS  目录卷轴可收起
+  PASS  紧凑分类栏常驻
+  PASS  紧凑分类栏三个入口
+  PASS  画廊占满剩余高度
+  PASS  移除 78dp 尾部挤压
+  PASS  四种排版底部留出 Dock 空间
+  PASS  四种排版分支仍齐全
+  PASS  四种排版各自持久滚动 state
+  PASS  媒体库唯一写入口 publish
+  PASS  publish 拒绝清空已有列表
+  PASS  publish 空库时读缓存兜底
+  PASS  scan 快扫结果走 publish
+  PASS  scan 全盘结果走 publish
+  PASS  scan finally 再兜底一次
+  PASS  init 走 publish
+  PASS  attachSubtitle 走 publish
+  PASS  缓存新增 loadAny（忽略指纹）
+  PASS  loadAny 仍校验版本
+  PASS  ensureMedia 先恢复缓存再刷权限
+  PASS  ensureMedia 不触发重复扫描
+  PASS  isFilteredEmpty 区分「筛没了」与「真没文件」
+  PASS  setTab 兜底媒体库
+  PASS  setTab 自动清理不兼容目录
+  PASS  setQuery / setFolder 也兜底
+  PASS  clearFilters 一键恢复
+  PASS  首页按 tab/folder/query 变化兜底
+  PASS  MainActivity onResume 兜底
+  PASS  首页区分「筛选空」与「未找到媒体文件」
+  PASS  筛选空给清除按钮而非重扫
+  PASS  加载/扫描中不误报未找到
+  PASS  空态按钮走 ensureMedia
+  PASS  权限检查链保留
+  PASS  五张词典均可解析且规模 >470  [EN=478/ES=482/JA=482/KO=482/VI=482]
+  PASS  四语言词典键集合一致
+  PASS  str() 字面量 100% 覆盖  [唯一 zh=358 未覆盖=0]
+  PASS  I18n.l 静态文案五语言全覆盖  [key=114 缺失=[]]
+  PASS  l() 支持显式英文
+  PASS  t() 各语言含模板回退
+  PASS  英文分支保持原调用点文案
+  PASS  模板表覆盖动态文案
+  PASS  模板匹配用 matchEntire
+  PASS  模板占位符替换
+  PASS  ES 词典无残留汉字  [[]]
+  PASS  KO 词典无残留汉字  [[]]
+  PASS  VI 词典无残留汉字  [[]]
+  PASS  en 界面无中文泄漏  [泄漏=0]
+  PASS  es 界面无中文泄漏  [泄漏=0]
+  PASS  ja 界面无中文泄漏  [泄漏=5]
+  PASS  ko 界面无中文泄漏  [泄漏=0]
+  PASS  vi 界面无中文泄漏  [泄漏=0]
+  PASS  es「媒体库」= Biblioteca
+  PASS  ja「媒体库」= ライブラリ
+  PASS  ko「媒体库」= 미디어 라이브러리
+  PASS  vi「媒体库」= Thư viện
+  PASS  比例/排序标签本地化
+  PASS  UI 已改用 localizedLabel
+  PASS  跟随系统仍生效
+  PASS  Theme 同步语言码
+  PASS  v3.22 MOV 确定性链路未动
+  PASS  引擎字符串只做本地化包装
+  PASS  入口名与状态机不变
+ALL_PASS

@@ -1,0 +1,8 @@
+<resources>
+    <string name="enable_liquid_glass_effect">启用液体玻璃(BETA)</string>
+    <string name="enable_liquid_glass_effect_description">在部分区域启用类似于 iOS 的液体玻璃效果 (Android 13+)</string>
+    <string name="liquid_glass_look">液体玻璃外观</string>
+    <string name="liquid_glass_look_description">让玻璃更透明或更有色调</string>
+    <string name="liquid_glass_clear">透明</string>
+    <string name="liquid_glass_tinted">着色</string>
+</resources>

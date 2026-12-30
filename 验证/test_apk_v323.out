@@ -1,0 +1,35 @@
+产物断言总数 33 | 通过 33 | 失败 0
+  PASS  APK 存在且 > 40MB  [53.21 MB]
+  PASS  ZIP CRC 全通过
+  PASS  单 dex
+  PASS  仅 arm64-v8a
+  PASS  含 V1 签名文件
+  PASS  apksigner verify rc=0
+  PASS  同一 debug 证书（可覆盖安装）
+  PASS  包名 com.duplayer.app
+  PASS  versionCode 20 / versionName 3.20
+  PASS  minSdk 31
+  PASS  dex 含 I18n 词典类
+  PASS  dex 含 Español
+  PASS  dex 含 日本語
+  PASS  dex 含 한국어
+  PASS  dex 含 Tiếng Việt
+  PASS  dex 含 Follow system
+  PASS  dex 含 IosHomeUiState
+  PASS  dex 含 IosMediaGallery
+  PASS  dex 含 iosGlassLite
+  PASS  dex 含 movStage（v3.22 链路未动）
+  PASS  dex 含 :demux=avformat（兼容链路仍在）
+  PASS  ensureMedia 已编译进产物
+  PASS  mapping 确认四份持久 state
+  PASS  dex 含 publish 媒体库守护
+  PASS  dex 含 loadAny 缓存兜底
+  PASS  dex 含 isFilteredEmpty 筛选空判定
+  PASS  dex 含 StageCompactTabs 沉浸分类栏
+  PASS  dex 含 immersive 沉浸状态
+  PASS  dex 含 TEMPLATES 动态文案模板
+  PASS  dex 含 Clear filters 清除筛选
+  PASS  dex 含 西语译文 Biblioteca
+  PASS  dex 含 韩语译文 미디어
+  PASS  dex 含 日语译文 ライブラリ
+ALL_PASS

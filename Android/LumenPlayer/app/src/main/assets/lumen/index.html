@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Duplayer 在线视频解析播放器</title>
+  <meta name="description" content="粘贴视频链接，在 Duplayer 内直接在线播放。支持哔哩哔哩、抖音、快手与大多数网页视频，不提供下载。">
+  <meta name="theme-color" content="#f2ede2">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Duplayer 在线视频解析播放器">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <link rel="preload" href="/static/fonts/noto-serif-sc-900-subset.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/hls.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Duplayer 在线视频解析播放器">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="currentColor"/>
+          <circle cx="20" cy="20" r="10.5" fill="none" stroke="var(--brand-cream)" stroke-width="2.8"/>
+          <path d="M20 9.5a10.5 10.5 0 0 1 10.5 10.5H20Z" fill="var(--accent-bright)"/>
+          <circle cx="20" cy="20" r="2.6" fill="var(--brand-cream)"/>
+        </svg>
+        <span class="brand-cn">Duplayer</span>
+        <span class="brand-en">ONLINE</span>
+      </a>
+      <div class="top-actions">
+        <button class="status-pill" id="statusPill" type="button" aria-label="服务状态，点击重新检测" title="点击重新检测服务">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">连接中</span>
+        </button>
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换日间与夜间模式" title="切换放映模式">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.6A8.4 8.4 0 0 1 9.4 3.8 8.5 8.5 0 1 0 20.2 14.6Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="heroTitle">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="eyebrow-cn">在线解析</span>
+            <span class="eyebrow-line" aria-hidden="true"></span>
+            <span class="eyebrow-en">Vol. 01 · Online only</span>
+          </p>
+          <h1 class="hero-title" id="heroTitle">
+            <span class="h1-line">把链接放进来，</span>
+            <span class="h1-line"><span class="h1-accent">现在开场</span>。</span>
+          </h1>
+          <p class="lede">B 站、抖音、快手、小红书，以及 YouTube、X、Instagram、TikTok 等上千个 yt-dlp 支持站点。粘贴一条链接，在 Duplayer 里直接看最高清视频、图文轮播与实况图（Live Photo），可切换画质与全屏——不下载，不落盘。</p>
+        </div>
+
+        <form class="resolver" id="resolveForm" novalidate autocomplete="off">
+          <div class="resolver-box" id="resolverBox">
+            <div class="input-row">
+              <span class="input-glyph" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M10.2 13.8a4.2 4.2 0 0 0 5.9 0l3-3a4.2 4.2 0 0 0-5.9-5.9l-1.2 1.2"/><path d="M13.8 10.2a4.2 4.2 0 0 0-5.9 0l-3 3a4.2 4.2 0 0 0 5.9 5.9l1.2-1.2"/></svg>
+              </span>
+              <label class="sr-only" for="urlInput">视频链接</label>
+              <input id="urlInput" name="url" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴视频链接或分享文案…" aria-describedby="inputHint">
+              <button type="button" class="paste-btn" id="pasteBtn">粘贴</button>
+            </div>
+            <div class="resolver-foot">
+              <p class="hint" id="inputHint">支持整段分享文案，会自动提取网址</p>
+              <button type="submit" class="resolve-btn" id="resolveBtn">
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span id="resolveBtnText">解析并播放</span>
+                <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <!-- v3.27：自动识别剪贴板里的链接，一键解析（仅本机读取，不上传） -->
+        <div class="clip-hint" id="clipHint" hidden aria-live="polite">
+          <svg class="clip-hint-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5h6v2H9z"/>
+          </svg>
+          <div class="clip-hint-text">
+            <strong>检测到剪贴板里的链接</strong>
+            <span id="clipHintUrl">—</span>
+          </div>
+          <button type="button" id="clipResolveBtn">立即解析</button>
+          <button type="button" class="clip-hint-close" id="clipCloseBtn" aria-label="忽略">✕</button>
+        </div>
+
+        <div class="samples" aria-label="示例片源">
+          <span class="samples-label">试片</span>
+          <div class="sample-list" id="sampleList">
+            <button type="button" class="sample-chip" data-sample="bilibili"><i>01</i>B 站 多档</button>
+            <button type="button" class="sample-chip" data-sample="douyin"><i>02</i>抖音官方</button>
+            <button type="button" class="sample-chip" data-sample="kuaishou"><i>03</i>快手</button>
+            <button type="button" class="sample-chip" data-sample="hls"><i>04</i>HLS 流</button>
+            <button type="button" class="sample-chip" data-sample="mp4"><i>05</i>MP4 直链</button>
+          </div>
+        </div>
+
+        <div class="engine-bar" id="engineBar">
+          <div class="engine-info">
+            <span class="engine-label">解析引擎 · GitHub 同步</span>
+            <strong id="engineVersion">真实 yt-dlp 引擎</strong>
+            <span class="engine-sites" id="engineSites">—</span>
+            <span class="proxy-badge" id="proxyBadge">代理：自动检测</span>
+          </div>
+          <div class="engine-actions">
+            <button type="button" id="proxyToggleBtn">代理设置</button>
+            <button type="button" id="biliLoginBtn" title="登录哔哩哔哩账号以获取网页版 1080P（本机加密保存，下次自动复用）">B 站登录</button>
+            <button type="button" id="githubBtn" title="打开 yt-dlp GitHub 开源项目">GitHub 项目</button>
+            <button type="button" id="checkUpdateBtn">检测更新</button>
+            <button type="button" id="doUpdateBtn">更新到最新</button>
+          </div>
+        </div>
+
+        <!-- v3.30：代理与自动更新配置抽屉（同时作用于 yt-dlp 解析、视频流代理与 GitHub 更新） -->
+        <div class="proxy-panel" id="proxyPanel" hidden>
+          <div class="proxy-row">
+            <label for="proxyMode">代理模式</label>
+            <select id="proxyMode">
+              <option value="auto">自动检测系统代理（推荐）</option>
+              <option value="custom">自定义代理（HTTP / SOCKS5）</option>
+              <option value="direct">直连（不使用代理）</option>
+            </select>
+          </div>
+          <div class="proxy-row" id="proxyCustomRow">
+            <label for="proxyUrlInput">代理地址</label>
+            <input id="proxyUrlInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808">
+          </div>
+          <div class="proxy-checks">
+            <label class="proxy-check"><input type="checkbox" id="proxyIpv4Check"> 强制 IPv4（仅在代理/YouTube 连接异常时手动开启）</label>
+            <label class="proxy-check"><input type="checkbox" id="autoUpdateCheck" checked> 启动自动同步 GitHub 最新 yt-dlp</label>
+          </div>
+          <div class="proxy-foot">
+            <span class="proxy-meta" id="proxyMeta">自动探测系统代理，SOCKS5 自动走远端 DNS</span>
+            <div class="proxy-btns">
+              <button type="button" id="proxyTestBtn">测试连通性</button>
+              <button type="button" id="proxySaveBtn">保存配置</button>
+            </div>
+          </div>
+          <div class="proxy-row proxy-bili-row">
+            <span class="proxy-bili-title">哔哩哔哩账号</span>
+            <span class="proxy-meta" id="biliStatus">未登录 · 登录后可解析网页版 1080P</span>
+            <div class="proxy-btns">
+              <button type="button" id="biliLoginBtn2">登录 B 站</button>
+              <button type="button" id="biliLogoutBtn" hidden>退出登录</button>
+            </div>
+          </div>
+          <div class="proxy-meta proxy-test-report" id="proxyTestReport" hidden></div>
+        </div>
+      </section>
+
+      <section class="stage-section" aria-label="播放器">
+        <div class="stage-head">
+          <div class="stage-kicker"><span class="rec-dot" id="recDot" aria-hidden="true"></span><span id="stageState">待映</span></div>
+          <div class="stage-tags"><span id="stageSource">—</span><span class="tag-sep">/</span><span id="stageQuality">—</span></div>
+        </div>
+
+        <div class="stage" id="stage" data-state="idle" data-orientation="landscape" data-controls="visible">
+          <div class="idle-art" id="idleArt" aria-hidden="true">
+            <div class="idle-perf idle-perf-top"></div>
+            <div class="idle-perf idle-perf-bottom"></div>
+            <svg class="idle-aperture" viewBox="0 0 220 220">
+              <circle cx="110" cy="110" r="92" fill="none" stroke="rgba(242,237,226,.13)" stroke-width="1"/>
+              <circle cx="110" cy="110" r="72" fill="none" stroke="rgba(242,237,226,.22)" stroke-width="1" stroke-dasharray="2 9"/>
+              <circle cx="110" cy="110" r="50" fill="none" stroke="rgba(242,237,226,.34)" stroke-width="1.5"/>
+              <path d="M110 60a50 50 0 0 1 50 50h-50Z" fill="rgba(226,90,58,.85)"/>
+              <path d="M110 160a50 50 0 0 1-43.3-25l43.3-25Z" fill="rgba(242,237,226,.16)"/>
+              <path d="M66.7 135a50 50 0 0 1 0-50l43.3 25Z" fill="rgba(242,237,226,.28)"/>
+              <circle cx="110" cy="110" r="10" fill="#161b16" stroke="rgba(242,237,226,.55)" stroke-width="1.5"/>
+            </svg>
+            <div class="idle-copy">
+              <p class="idle-cn">等待片源</p>
+              <p class="idle-en">Paste a link. House lights down.</p>
+            </div>
+            <div class="idle-corner idle-corner-tl">16:9</div>
+            <div class="idle-corner idle-corner-br">DUPLAYER / ONLINE</div>
+          </div>
+
+          <div class="stage-poster" id="stagePoster" aria-hidden="true"></div>
+          <video id="video" playsinline webkit-playsinline x5-playsinline preload="metadata" controlslist="nodownload noplaybackrate" disablepictureinpicture="false"></video>
+          <div class="stage-gallery" id="stageGallery" hidden>
+            <div class="gallery-viewport" id="galleryViewport">
+              <img id="galleryImg" class="gallery-img" alt="解析图片" hidden>
+              <video id="galleryMotion" class="gallery-motion" playsinline webkit-playsinline x5-playsinline preload="auto" hidden></video>
+              <button type="button" class="gallery-live-badge" id="galleryLiveBtn" hidden>
+                <span class="live-dot" aria-hidden="true"></span>
+                <span id="galleryLiveText">LIVE · 点击播放实况</span>
+              </button>
+              <button type="button" class="gallery-nav gallery-prev" id="galleryPrevBtn" aria-label="上一张" hidden>‹</button>
+              <button type="button" class="gallery-nav gallery-next" id="galleryNextBtn" aria-label="下一张" hidden>›</button>
+              <div class="gallery-topbar">
+                <span class="gallery-counter" id="galleryCounter">1 / 1</span>
+                <div class="gallery-top-actions">
+                  <button type="button" class="gallery-pill-btn" id="galleryBgmBtn" hidden>♪ 播放配乐</button>
+                  <button type="button" class="gallery-pill-btn" id="galleryFsBtn">全屏</button>
+                </div>
+              </div>
+            </div>
+            <div class="gallery-thumbs" id="galleryThumbs" hidden></div>
+            <audio id="galleryBgm" preload="auto" loop hidden></audio>
+          </div>
+          <iframe id="embedFrame" class="embed-frame" title="在线嵌入播放器" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen webkitallowfullscreen mozallowfullscreen referrerpolicy="unsafe-url" hidden></iframe>
+          <button type="button" class="embed-expand" id="embedExpandBtn" hidden>⛶ 放大全屏</button>
+
+          <div class="stage-hud" id="stageHud" hidden>
+            <span class="hud-chip hud-quality" id="hudQuality">720P</span>
+            <span class="hud-chip hud-speed" id="hudSpeed"><i class="speed-dot" aria-hidden="true"></i><span id="hudSpeedText">0 KB/s</span></span>
+          </div>
+
+          <div class="center-play" id="centerPlay" hidden>
+            <button type="button" class="center-btn" id="centerPlayBtn" aria-label="播放视频">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.5v13l10.5-6.5Z" fill="currentColor"/></svg>
+            </button>
+            <span class="center-label" id="centerLabel">点击播放</span>
+          </div>
+
+          <div class="stage-loading" id="stageLoading" hidden>
+            <div class="ring" aria-hidden="true"></div>
+            <p class="loading-title" id="loadingTitle">正在接通信号</p>
+            <p class="loading-sub" id="loadingSub">通常 2–12 秒，超过 45 秒会自动停止</p>
+            <button type="button" class="loading-cancel" id="cancelParseBtn">取消</button>
+          </div>
+
+          <div class="stage-error" id="stageError" hidden>
+            <p class="error-code" id="errorCode">NO SIGNAL</p>
+            <h3 class="error-title" id="errorTitle">没有接通信号</h3>
+            <p class="error-text" id="errorText"></p>
+            <p class="error-hint" id="errorHint"></p>
+            <div class="error-actions">
+              <button type="button" class="btn-solid-light" id="errorRetry">重试</button>
+              <button type="button" class="btn-ghost-light" id="errorReparse">重新解析</button>
+              <button type="button" class="btn-text-light" id="errorClose">关闭</button>
+            </div>
+          </div>
+
+          <div class="stage-controls" id="stageControls" hidden>
+            <div class="seek" id="seek" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="00:00">
+              <div class="seek-track">
+                <div class="seek-buffer" id="seekBuffer"></div>
+                <div class="seek-fill" id="seekFill"></div>
+                <div class="seek-thumb" id="seekThumb"></div>
+              </div>
+              <div class="seek-tip" id="seekTip" hidden>00:00</div>
+            </div>
+            <div class="controls-row">
+              <button type="button" class="ctl-btn ctl-play" id="playBtn" aria-label="播放">
+                <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12Z" fill="currentColor"/></svg>
+                <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z" fill="currentColor"/></svg>
+              </button>
+              <button type="button" class="ctl-btn" id="muteBtn" aria-label="静音">
+                <svg class="ic-vol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.6v12.8L7.2 14.5H4z" fill="currentColor"/><path d="M15.2 8.8a4.6 4.6 0 0 1 0 6.4M17.8 6.2a8.2 8.2 0 0 1 0 11.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <svg class="ic-muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.6v12.8L7.2 14.5H4z" fill="currentColor"/><path d="M15.5 9.3l5 5.4M20.5 9.3l-5 5.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              </button>
+              <span class="time-read"><span id="curTime">00:00</span><span class="time-slash">/</span><span id="durTime">--:--</span></span>
+              <span class="buffer-read" id="bufferRead">已缓冲 0.0s</span>
+              <button type="button" class="ctl-btn ctl-fs" id="fsBtn" aria-label="全屏">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span id="fsLabel">全屏</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="embed-note" id="embedNote" hidden>
+            <span class="embed-dot" aria-hidden="true"></span>
+            <span>抖音官方播放器 · 在线播放</span>
+          </div>
+        </div>
+
+        <div class="stage-foot">
+          <span class="foot-note" id="footNote">在线播放 · 不提供下载</span>
+          <span class="foot-stats" id="footStats">等待片源</span>
+        </div>
+
+        <div class="now-playing" id="nowPlaying" hidden>
+          <div class="np-main">
+            <p class="np-kicker" id="npSource">—</p>
+            <h2 class="np-title" id="npTitle"></h2>
+            <p class="np-byline" id="npByline"></p>
+          </div>
+          <div class="np-actions">
+            <div class="quality-picker" id="qualityPicker" role="group" aria-label="清晰度"></div>
+          </div>
+        </div>
+
+        <div class="parts-row" id="partsRow" hidden>
+          <span class="parts-label">分P</span>
+          <div class="parts-list" id="partsList"></div>
+        </div>
+      </section>
+
+      <section class="history-section" id="historySection" hidden aria-labelledby="historyTitle">
+        <div class="section-head">
+          <h2 id="historyTitle">最近放映</h2>
+          <button type="button" class="text-btn" id="clearHistory">清空记录</button>
+        </div>
+        <ol class="history-list" id="historyList"></ol>
+      </section>
+
+      <section class="notes" aria-labelledby="notesTitle">
+        <div class="notes-head">
+          <p class="eyebrow eyebrow-light"><span class="eyebrow-cn">放映须知</span><span class="eyebrow-line"></span><span class="eyebrow-en">House rules</span></p>
+          <h2 id="notesTitle">三步开场，<br>其余交给播放器。</h2>
+        </div>
+        <div class="notes-grid">
+          <article class="note">
+            <span class="note-num">01</span>
+            <h3>贴链接</h3>
+            <p>视频地址或整段分享文案都可以。系统会找出第一条链接，并自动去掉多余的跟踪参数。</p>
+          </article>
+          <article class="note">
+            <span class="note-num">02</span>
+            <h3>快解析</h3>
+            <p>B 站、抖音、快手、小红书走专用通道并自动回退真实 yt-dlp；YouTube、X、Instagram、TikTok 等站点直接由 yt-dlp 解析。45 秒无结果会自动停止。</p>
+          </article>
+          <article class="note">
+            <span class="note-num">03</span>
+            <h3>在线看</h3>
+            <p>视频流经本站中转，支持拖动进度、切换清晰度与实时显示网速。没有下载按钮，也不在服务器保存视频。</p>
+          </article>
+        </div>
+        <details class="faq">
+          <summary>为什么有些链接会解析失败？</summary>
+          <div class="faq-body">
+            <p>常见原因有四种：作品已删除或设为私密；站点要求登录或验证码；视频受 DRM 或地区限制；页面只提供分离的音视频轨而无法直接合并播放。</p>
+            <p>本工具只做公开内容的在线播放，不绕过登录、付费或版权保护。「更新到最新」会从 GitHub 下载真实 yt-dlp 新版本、校验后替换本机引擎，下次解析立即生效。抖音直链失败时使用官方嵌入式播放器，同样支持放大全屏。</p>
+          </div>
+        </details>
+        <details class="faq">
+          <summary>为什么不能只发一个 HTML 文件？</summary>
+          <div class="faq-body">
+            <p>浏览器里的 HTML 无法运行 yt-dlp，也不能绕过跨域和防盗链限制。因此本项目由「手机网页 + 本地解析服务 + 真实 yt-dlp 引擎」组成：APK 已内置 Python、QuickJS 与官方 yt-dlp，不需要 Termux、电脑或云服务器，粘贴链接即可播放。</p>
+            <p>引擎同步自 GitHub 开源项目 yt-dlp/yt-dlp；点击上方「GitHub 项目」可打开项目主页，点击「更新到最新」会下载并替换真实引擎文件。</p>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-brand"><span class="footer-mark" aria-hidden="true"></span>Duplayer 在线视频解析播放器</div>
+      <p>仅供在线观看，不提供下载功能。视频版权归原作者及平台所有，请遵守各平台使用条款。</p>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

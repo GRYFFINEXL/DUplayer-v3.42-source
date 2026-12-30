@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>DUplayer · BEAM</title>
+<style>
+:root{
+  --bg:#070605;
+  --ink:#f5f2ec;
+  --flame:#ff5a1f;
+  --ash:#6d6862;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg)}
+body{color:var(--ink);font-family:"Helvetica Neue",Arial,"PingFang SC",sans-serif}
+.stage{position:absolute;inset:0;overflow:hidden}
+
+/* 横向扫过的纵向光带 */
+.beam{
+  position:absolute;top:-10%;bottom:-10%;left:-34%;width:34%;
+  background:linear-gradient(90deg,rgba(255,90,31,0),rgba(255,90,31,.13) 62%,rgba(255,90,31,.42) 96%,rgba(255,90,31,0));
+  transform:translateX(0);will-change:transform;
+  animation:beam 1.85s cubic-bezier(.5,0,.2,1) forwards;
+}
+@keyframes beam{from{transform:translateX(0)}to{transform:translateX(400%)}}
+
+/* 水平细纹 —— 胶片/示波器质感 */
+.scan{
+  position:absolute;inset:0;
+  background-image:repeating-linear-gradient(0deg,rgba(245,242,236,.035) 0 1px,transparent 1px 4px);
+}
+.vign{position:absolute;inset:0;background:radial-gradient(ellipse at 30% 50%,rgba(7,6,5,0) 30%,rgba(7,6,5,.86) 100%)}
+
+/* 左侧竖排字 */
+.rail{
+  position:absolute;left:calc(14px + env(safe-area-inset-left));top:50%;
+  transform:translateY(-50%) rotate(180deg);writing-mode:vertical-rl;
+  font:600 8.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.42em;color:var(--ash);
+  text-transform:uppercase;z-index:3;
+}
+.rail b{color:var(--flame);font-weight:700}
+
+/* 主字：描边 + 实心错位 */
+.core{
+  position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);
+  padding:0 58px 0 44px;z-index:3;
+}
+.core .stack{position:relative;height:clamp(64px,17vw,104px)}
+.core .outline,.core .solid{
+  position:absolute;left:0;top:0;white-space:nowrap;
+  font:800 clamp(56px,15.2vw,96px)/.86 "Arial Narrow",Impact,sans-serif;
+  letter-spacing:-.03em;
+}
+.core .outline{
+  color:transparent;-webkit-text-stroke:1.4px rgba(245,242,236,.42);
+  animation:drift 1.9s cubic-bezier(.22,.9,.2,1) forwards;
+}
+.core .solid{
+  color:var(--ink);clip-path:inset(0 100% 0 0);
+  animation:wipe 1.5s cubic-bezier(.22,.9,.2,1) .12s forwards;
+}
+.core .solid u{color:var(--flame);text-decoration:none}
+@keyframes drift{from{transform:translate(6px,0);opacity:0}to{transform:translate(-7px,-5px);opacity:1}}
+@keyframes wipe{to{clip-path:inset(0 0 0 0)}}
+
+.tag{
+  display:flex;align-items:center;gap:9px;margin-top:16px;
+  font:500 8.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.3em;color:var(--ash);
+  text-transform:uppercase;
+}
+.tag::before{content:"";width:26px;height:1px;background:var(--flame)}
+.tag em{font-style:normal;color:var(--ink);opacity:.85}
+
+/* 右侧数字列 */
+.nums{
+  position:absolute;right:calc(14px + env(safe-area-inset-right));top:50%;transform:translateY(-50%);
+  display:flex;flex-direction:column;gap:7px;text-align:right;z-index:3;
+  font:500 8px/1 ui-monospace,Menlo,monospace;letter-spacing:.16em;color:rgba(245,242,236,.32);
+}
+.nums span:nth-child(3n){color:rgba(255,90,31,.72)}
+
+.foot{
+  position:absolute;left:calc(14px + env(safe-area-inset-left));right:calc(14px + env(safe-area-inset-right));
+  bottom:calc(18px + env(safe-area-inset-bottom));
+  display:flex;justify-content:space-between;align-items:center;z-index:3;
+  font:500 8px/1 ui-monospace,Menlo,monospace;letter-spacing:.26em;color:var(--ash);
+  text-transform:uppercase;
+}
+.line{flex:1;height:1px;margin:0 14px;background:rgba(245,242,236,.12);position:relative;overflow:hidden}
+.line::after{
+  content:"";position:absolute;inset:0;background:var(--flame);
+  transform:scaleX(0);transform-origin:0 50%;animation:fill 1.9s cubic-bezier(.4,0,.3,1) forwards;
+}
+@keyframes fill{to{transform:scaleX(1)}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="scan"></div>
+  <div class="beam"></div>
+  <div class="vign"></div>
+
+  <div class="rail">du<b>player</b> · beam</div>
+
+  <div class="core">
+    <div class="stack">
+      <div class="outline">DUPLAYER</div>
+      <div class="solid">D<u>U</u>PLAYER</div>
+    </div>
+    <div class="tag"><em>解码器已锁定</em> · codec locked</div>
+  </div>
+
+  <div class="nums">
+    <span>60</span><span>24</span><span>96</span><span>12</span>
+    <span>48</span><span>30</span><span>75</span><span>18</span>
+    <span>88</span><span>42</span><span>07</span><span>64</span>
+  </div>
+
+  <div class="foot">
+    <span>audio</span>
+    <span class="line"></span>
+    <span>video</span>
+  </div>
+</div>
+</body>
+</html>

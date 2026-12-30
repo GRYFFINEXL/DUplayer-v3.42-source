@@ -1,0 +1,77 @@
+断言总数 75 | 通过 75 | 失败 0
+  PASS  四张词典均可解析  [ES=482/JA=482/KO=482/VI=482]
+  PASS  四张词典键集合一致
+  PASS  str() 字面量 100% 覆盖（353）  [唯一 zh=358 未覆盖=0]
+  PASS  跟随系统常量 = 6
+  PASS  词典含 t() 且回退英文（v3.24 含模板回退）
+  PASS  词典不回退中文
+  PASS  ES 列无残留汉字  [[]]
+  PASS  KO 列无残留汉字  [[]]
+  PASS  VI 列无残留汉字  [[]]
+  PASS  ES 词条非中文原样  [相同=1]
+  PASS  JA 词条非中文原样  [相同=7]
+  PASS  KO 词条非中文原样  [相同=1]
+  PASS  VI 词条非中文原样  [相同=1]
+  PASS  ES 译文与英文不同（非全回退）  [同英文=10/358]
+  PASS  JA 译文与英文不同（非全回退）  [同英文=6/358]
+  PASS  KO 译文与英文不同（非全回退）  [同英文=6/358]
+  PASS  VI 译文与英文不同（非全回退）  [同英文=16/358]
+  PASS  设置值 0 → 语言码 zh
+  PASS  设置值 1 → 语言码 en
+  PASS  设置值 2 → 语言码 es
+  PASS  设置值 3 → 语言码 ja
+  PASS  设置值 4 → 语言码 ko
+  PASS  设置值 5 → 语言码 vi
+  PASS  设置值 6 → 语言码 @system
+  PASS  系统语言 zh → zh
+  PASS  系统语言 es → es
+  PASS  系统语言 ja → ja
+  PASS  系统语言 ko → ko
+  PASS  系统语言 vi → vi
+  PASS  系统语言 fr → en
+  PASS  系统语言 de → en
+  PASS  系统语言 ru → en
+  PASS  越南用户跟随系统 → vi
+  PASS  跟随系统用的就是 t() 词典
+  PASS  Lang.apply 覆盖 6 种显式语言
+  PASS  语言选项 7 项且含跟随系统
+  PASS  四套设置页全部接入 Lang.options/Lang
+  PASS  Theme 同步语言码
+  PASS  排版标签走多语言 str()
+  PASS  en 界面无中文泄漏  [泄漏=0]
+  PASS  es 界面无中文泄漏  [泄漏=0]
+  PASS  ja 界面无中文泄漏  [泄漏=5]
+  PASS  ko 界面无中文泄漏  [泄漏=0]
+  PASS  vi 界面无中文泄漏  [泄漏=0]
+  PASS  es 关键文案「媒体库」= Biblioteca
+  PASS  ja 关键文案「媒体库」= ライブラリ
+  PASS  ko 关键文案「媒体库」= 미디어 라이브러리
+  PASS  vi 关键文案「媒体库」= Thư viện
+  PASS  四种排版分支齐全
+  PASS  网格使用持久 gridState
+  PASS  列表使用持久 listState
+  PASS  横向货架使用持久 rowState
+  PASS  Hero 页跨页面保留
+  PASS  默认分类只应用一次
+  PASS  所有 Lazy 条目都有 key + contentType
+  PASS  目录卷轴位置也持久
+  PASS  状态持有者在组合之外
+  PASS  画廊头显示当前排版名
+  PASS  网格列自适应/固定可选
+  PASS  轻量玻璃材质存在
+  PASS  卡片改用轻量玻璃
+  PASS  轻量材质不产生 GPU 模糊层
+  PASS  轻量材质仍是 2 次 drawRect + 描边
+  PASS  轻量材质读同一份玻璃状态
+  PASS  iOS 首页进入调用 ensureMedia()
+  PASS  ensureMedia 先读磁盘缓存
+  PASS  ensureMedia 空列表才介入
+  PASS  扫描结果不得清空已有列表（v3.24 publish 守护）
+  PASS  缓存按 path 判活（含 content:// 条目）
+  PASS  快扫为空时保留上一轮条目
+  PASS  权限检查仍在
+  PASS  v3.22 MOV 确定性链路未动
+  PASS  播放器/引擎/存储代码本轮未改
+  PASS  设置页语言写入仍是 store.update
+  PASS  入口名与 MainActivity 不变
+ALL_PASS

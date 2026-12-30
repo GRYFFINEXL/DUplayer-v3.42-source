@@ -1,0 +1,7 @@
+# 复制本文件为 Android/LumenPlayer/local.properties，并把路径改成你本机的 Android SDK 目录。
+# Windows 示例（注意冒号转义）：
+# sdk.dir=C\:\\Users\\YourName\\AppData\\Local\\Android\\Sdk
+#
+# macOS / Linux 示例：
+# sdk.dir=/Users/YourName/Library/Android/sdk
+sdk.dir=<你的 Android SDK 绝对路径>

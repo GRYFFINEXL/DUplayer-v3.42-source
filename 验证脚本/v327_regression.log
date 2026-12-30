@@ -1,0 +1,36 @@
+=== DuPlayer v3.27 专项回归 ===
+
+[1] 卡顿根因消除 / 触摸区域
+  PASS  全屏 fixed 渐变装饰层已停用（滚动重绘根因）  | none
+  PASS  html/body 明确允许垂直手势滚动  | pan-y / pan-y
+  PASS  overscroll 收敛  | contain
+  PASS  滚动无平滑动画干扰  | auto
+  PASS  body 无颜色过渡重绘  | 0s
+  PASS  舞台无大模糊阴影  | none
+  PASS  舞台无滤镜  | none
+  PASS  舞台无过渡重绘  | 0s
+  PASS  左右边缘无透明拦截层  | {"left":"div.app/auto","center":"button.sample-chip/auto","right":"div.app/auto"}
+  PASS  左侧边缘可上下滑动  | scrollY=678
+  PASS  中间区域可上下滑动  | scrollY=704
+  PASS  右侧边缘可上下滑动  | scrollY=666
+  PASS  三处滑动幅度一致（无区域被吞）  | 678/704/666
+
+[2] 剪贴板链接自动识别 / 一键解析
+  PASS  初始无提示条
+  PASS  自动识别并弹出提示
+  PASS  提示展示完整链接  | https://v.douyin.com/7FgFabc/
+  PASS  一键填入输入框  | https://v.douyin.com/7FgFabc/
+  PASS  提示条使用后收起
+  PASS  自动发起解析并播放
+  PASS  可忽略提示
+  PASS  忽略后不再骚扰
+
+[3] 嵌入播放器放大全屏（抖音小屏兜底）
+  PASS  嵌入帧显示
+  PASS  放大全屏按钮出现
+  PASS  iframe 声明 allowfullscreen
+  PASS  点击放大进入全屏  | {"native":true,"css":false}
+  PASS  全屏时嵌入播放器铺满视口  | 390x844
+  PASS  无 JS 运行时异常
+
+=== 汇总: 27 PASS / 0 FAIL ===

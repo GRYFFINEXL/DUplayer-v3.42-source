@@ -1,0 +1,6 @@
+压缩 .so（极简包机制）验证结论 —— 2026-11-23 17:32，AVD lumen_test (x86_64, Android 13)
+1) 验证包：DuPlayer-v3.4-VERIFY-x86_arm64-compressed.so.apk，45,190,223 B，构建参数 assembleRelease -PincludeX86=true -PcompressNative=true；zipalign -p 4 后 apksigner 签名，证书 SHA-256 = b12ef453518d48bf0dfc43f1647463594419fe108c025d3de6a655b34e9f80a1（与交付包同一 debug keystore，可覆盖安装）。
+2) 打包形态：manifest extractNativeLibs=true，10 个 .so 全部 compress=8/DEFLATED —— lib/x86_64/libvlc.so 50,822,728→21,335,472 B、lib/arm64-v8a/libvlc.so 43,227,576→19,490,333 B，安装时解压到 /data，机制与 arm64 极简包一致。
+3) 原生库加载：安装后冷启动日志出现 `D VLC/JNI/VLCObject: JNI interface loaded.`，全链路 dlopen failed / UnsatisfiedLinkError 计数 = 0。
+4) 播放实测（test_h264.mp4）：MediaSession state=3 (PLAYING)，position 由 3101ms 持续递增，画面为真实视频帧（截图 workspace/shots/ab_compressed_ok.png），`video output creation failed` = 0，FATAL EXCEPTION = 0。
+5) 结论与注意：压缩 so 的解压→加载→解码路径已验证可用，极简包可随交付（仍建议 arm64 真机各装一次确认）；复测前必须先 `adb shell pm grant com.duplayer.app android.permission.READ_MEDIA_VIDEO`（uninstall 会清空运行时权限，否则会误报"此文件无法解码"，与压缩无关——A/B 中未压缩包同样表现）。

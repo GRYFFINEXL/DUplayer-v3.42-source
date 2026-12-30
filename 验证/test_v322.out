@@ -1,0 +1,44 @@
+断言总数 42 | 通过 42 | 失败 0
+  PASS  移除无效 mux 选项 :avformat-format=mov
+  PASS  移除多级 advanceRoute
+  PASS  移除 recoveryLevel / turboRecoveryTried
+  PASS  QuickTime 首播即 avformat demux
+  PASS  声明长度 -1 时改用裸 fd
+  PASS  afd 在任何档位都打开
+  PASS  QuickTime 永不交给 Turbo
+  PASS  降级只允许一次 (movStage != 0 提前返回)
+  PASS  看门狗只在 stage 0 挂载
+  PASS  checkVideoOut 不再触发链路切换
+  PASS  QuickTime 缓存不被通用值覆盖
+  PASS  软解档最终缓存 3000 生效
+  PASS  软解档参数齐全
+  PASS  首页主布局无纵向列表 / 网格
+  PASS  首页为 Hero 轮播舞台
+  PASS  首页为悬浮玻璃 Dock
+  PASS  首页为横向画廊
+  PASS  设置页无整页 insetGrouped 长列表
+  PASS  设置页为 tile 控制台
+  PASS  设置页为半屏详情面板
+  PASS  播放页有侧边玻璃轨道
+  PASS  播放页为悬浮 Deck
+  PASS  播放页面板居中悬浮
+  PASS  入口名保持兼容 MainActivity
+  PASS  MOV+真实路径 → 可 seek 数据源 path  [实际=path]
+  PASS  MOV+真实路径 → 首播 avformat + 无无效选项
+  PASS  MOV+真实路径 → 不进 Turbo
+  PASS  MOV+afd(declared) → 可 seek 数据源 afd  [实际=afd]
+  PASS  MOV+afd(declared) → 首播 avformat + 无无效选项
+  PASS  MOV+afd(declared) → 不进 Turbo
+  PASS  MOV+afd(-1) → 可 seek 数据源 fd  [实际=fd]
+  PASS  MOV+afd(-1) → 首播 avformat + 无无效选项
+  PASS  MOV+afd(-1) → 不进 Turbo
+  PASS  MOV+仅content://(兜底) → 可 seek 数据源 uri  [实际=uri]
+  PASS  MOV+仅content://(兜底) → 首播 avformat + 无无效选项
+  PASS  MOV+仅content://(兜底) → 不进 Turbo
+  PASS  连续 10 次失败只降级一次  [切换次数=1 stage=1]
+  PASS  降级后看门狗永久取消
+  PASS  降级后仍不进 Turbo
+  PASS  换条目后档位归零
+  PASS  软解档含全部高码率参数  [实际=:avcodec-fast,:avcodec-hw=none,:avcodec-skiploopfilter=4,:avcodec-threads=0,:clock-jitter=0,:clock-synchro=0,:demux=avformat,:drop-late-frames,:file-caching=1500,:file-caching=3000,:network-caching=3000,:no-input-fast-seek]
+  PASS  非 MOV 正常片完全不受影响
+ALL_PASS

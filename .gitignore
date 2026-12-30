@@ -1,0 +1,34 @@
+*.iml
+.gradle/
+build/
+local.properties
+.idea/
+captures/
+.DS_Store
+*.apk
+*.idsig
+
+# Android signing keys - NEVER UPLOAD
+*.jks
+*.keystore
+*.p12
+*.pfx
+**/keystore/
+
+# Local secrets and credentials
+.env
+.env.*
+local.properties
+google-services.json
+
+# Build outputs
+.gradle/
+**/build/
+**/.cxx/
+*.apk
+*.aab
+
+# IDE local files
+.idea/
+*.iml
+

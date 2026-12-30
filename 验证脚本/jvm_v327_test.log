@@ -1,0 +1,28 @@
+=== DuPlayer v3.27 解析层专项单测 ===
+
+[1] 抖音分享页 → 多档真实直链
+  PASS  分享页可读  | 469 bytes
+  PASS  提取出多个播放地址  | [http://127.0.0.1:18892/v1080.mp4, http://127.0.0.1:18892/v1080b.mp4, http://127.0.0.1:18892/v720.mp4, http://127.0.0.1:18892/v480.mp4]
+  PASS  含主 play_addr 1080P  | 
+  PASS  含备用 play_addr  | 
+  PASS  含 bit_rate_list 低档  | 
+  PASS  全部为 http 直链  | 
+  PASS  抖音请求头带正确 Referer  | https://www.douyin.com/
+  PASS  抖音请求头带 UA  | 
+
+[2] 端到端解析产出 video 候选
+  PASS  通用页解析为 video/hls 而非 embed  | video
+  PASS  产出多档候选  | 4
+  PASS  候选携带站点请求头  | 
+
+[3] B 站备用 CDN 字段
+  PASS  Candidate 暴露 backups 备用地址  | 
+  PASS  候选默认备用源为空列表  | []
+  PASS  候选构造签名含备用源  | 11
+
+[4] 抖音短链 / ID 识别
+  PASS  短链 host 归类为抖音  | 
+  PASS  b23 短链归类为哔哩哔哩  | 
+  PASS  分享文案可提取抖音短链  | 
+
+=== 汇总: 17 PASS / 0 FAIL ===

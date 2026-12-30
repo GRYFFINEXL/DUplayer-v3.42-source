@@ -1,0 +1,19 @@
+{
+  "name": "Duplayer 在线视频解析播放器",
+  "short_name": "Duplayer",
+  "description": "粘贴视频链接，在 Duplayer 内直接在线播放。支持 B 站、抖音、快手与大多数网页视频，不提供下载。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f2ede2",
+  "theme_color": "#f2ede2",
+  "categories": ["entertainment", "video", "utilities"],
+  "icons": [
+    { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

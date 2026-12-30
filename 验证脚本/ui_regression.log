@@ -1,0 +1,62 @@
+=== DuPlayer v3.26 前端回归 ===
+
+[1] 首屏与引擎版本栏
+  PASS  页面标题正确  | Duplayer 在线视频解析播放器
+  PASS  存在 #urlInput
+  PASS  存在 #resolveBtn
+  PASS  存在 #engineVersion
+  PASS  存在 #engineSites
+  PASS  存在 #checkUpdateBtn
+  PASS  存在 #doUpdateBtn
+  PASS  存在 #video
+  PASS  存在 #fsBtn
+  PASS  存在 #qualityPicker
+  PASS  存在 #stage
+  PASS  引擎版本展示 yt-dlp 2026.12.12  | yt-dlp 2026.12.12
+  PASS  站点数展示 1356  | 1356 站点
+  PASS  健康检测已连通  | 服务在线
+
+[2] 昂贵效果降级（WebView 卡顿根因）
+  PASS  海报无 blur  | none
+  PASS  HUD 无 backdrop-filter  | none
+  PASS  无限旋转动画已移除  | none
+  PASS  呼吸灯动画已移除  | none
+  PASS  视频层铺满容器  | absolute / contain / 100% x 100%
+  PASS  横屏舞台 16:9  | 16 / 9
+
+[3] yt-dlp 检测更新 / 更新交互
+  PASS  检测更新给出反馈  | 已是最新版本 yt-dlp 2026.12.12
+  PASS  更新动作给出真实结果  | 已更新到 yt-dlp 2026.12.12：站点规则与发行包均已落地
+  PASS  更新后版本仍展示
+
+[4] 解析播放 / 多档画质切换
+  PASS  正在播放信息出现  | 前端回归测试视频 · 多档画质
+  PASS  画质选择器渲染 4 档  | 4
+  PASS  最高档为 1080P  | 1080P 高清 / 720P 高清 / 480P 清晰 / 360P 流畅
+  PASS  默认选中第一档
+  PASS  可自主切换到 480P 档  | 480P 清晰
+  PASS  分P 列表显示
+  PASS  分P 有 3 个按钮  | 3
+  PASS  舞台画质标签更新  | 480P 清晰
+
+[5] 全屏能力（CSS 兜底 + 返回键桥）
+  PASS  视频实际进入播放态  | playing
+  PASS  控制条可唤出
+  PASS  Fullscreen API 或 CSS 兜底进入全屏  | {"native":true,"css":false}
+  PASS  全屏舞台占满视口  | 390x844
+  PASS  全屏按钮文案切换为退出
+  PASS  原生返回键退出桥存在
+  PASS  再次点击退出全屏
+
+[5b] Fullscreen API 不可用时的 CSS 兜底
+  PASS  CSS 全屏兜底生效
+  PASS  兜底全屏占满视口  | 390x844
+  PASS  返回键桥可退出兜底全屏
+  PASS  兜底路径无 JS 异常
+
+[6] 滚动 / 运行时异常
+  PASS  页面可正常滚动回顶部  | 0
+  PASS  无 JS 运行时异常
+  INFO  媒体资源相关报错（预期，沙盒无 mp4 素材）: 0
+
+=== 汇总: 44 PASS / 0 FAIL ===

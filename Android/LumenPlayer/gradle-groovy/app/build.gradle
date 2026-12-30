@@ -1,0 +1,100 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def includeX86 = providers.gradleProperty('includeX86').orNull == 'true'
+def includeV7a = providers.gradleProperty('includeV7a').orNull == 'true'
+
+android {
+    namespace = 'com.duplayer.app'
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = 'com.duplayer.app'
+        minSdk = 31
+        targetSdk = 34
+        versionCode = 34
+        versionName = '3.34'
+        vectorDrawables { useSupportLibrary = true }
+        ndk {
+            def abis = ['arm64-v8a']
+            if (includeX86) abis += 'x86_64'
+            if (includeV7a) abis += 'armeabi-v7a'
+            abiFilters += abis
+        }
+        resourceConfigurations += ['zh', 'en']
+    }
+
+    signingConfigs {
+        release {
+            storeFile = rootProject.file('keystore/duplayer-release.jks')
+            storePassword = 'duplayer2026'
+            keyAlias = 'duplayer'
+            keyPassword = 'duplayer2026'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName('release')
+            minifyEnabled true
+            shrinkResources true
+            debuggable false
+            jniDebuggable false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+        freeCompilerArgs += '-Xskip-metadata-version-check'
+    }
+    buildFeatures { compose = true }
+    composeOptions { kotlinCompilerExtensionVersion = '1.5.14' }
+    testOptions { unitTests.returnDefaultValues = true }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources {
+            excludes += ['/META-INF/{AL2.0,LGPL2.1}', '/META-INF/LICENSE*', '/META-INF/NOTICE*',
+                         '/META-INF/*.kotlin_module', '/META-INF/DEPENDENCIES', '/META-INF/INDEX.LIST',
+                         '/META-INF/version']
+        }
+    }
+    bundle { language { enableSplit = true } }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.4'
+    implementation 'androidx.activity:activity-compose:1.9.2'
+    implementation platform('androidx.compose:compose-bom:2024.09.02')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.4'
+    implementation 'androidx.media:media:1.7.0'
+    implementation 'androidx.media3:media3-exoplayer:1.4.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
+    implementation 'androidx.media3:media3-ui:1.4.1'
+    implementation 'androidx.datastore:datastore-preferences:1.1.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+    implementation 'org.videolan.android:libvlc-all:3.6.0'
+    implementation('io.github.marlboro-advance:mediainfo-android:1.0.2') {
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib'
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+    }
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    implementation('io.github.junkfood02.youtubedl-android:library:0.18.1') {
+        exclude group: 'androidx.appcompat', module: 'appcompat'
+    }
+}

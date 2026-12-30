@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Audio Class = 1 (Audio Control / Audio Streaming) -->
+    <usb-device class="1" />
+    <!-- 部分复合 USB DAC（例如带 HID 按键/MSC 的解码耳放）顶层为 Miscellaneous(239) / IAD -->
+    <usb-device class="239" subclass="2" protocol="1" />
+</resources>

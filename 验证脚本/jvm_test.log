@@ -1,0 +1,52 @@
+=== DuPlayer v3.26 解析层 JVM 单测 ===
+
+[1] 链接提取 / 规范化
+  PASS  从分享文案提取 URL
+  PASS  处理 \u002F 转义链接
+  PASS  规范化保留 p/t 参数  | https://www.bilibili.com/video/BV1GJ411x7h7?p=2&t=30
+  PASS  规范化移除跟踪参数  | https://www.bilibili.com/video/BV1GJ411x7h7?p=2&t=30
+  PASS  hostOf 正确
+
+[2] 直链识别 / 站点标签
+  PASS  m3u8 判为 hls
+  PASS  mp4 判为 binary
+  PASS  普通网页不判为直链
+  PASS  站点标签 bilibili.com  | 哔哩哔哩
+  PASS  站点标签 v.douyin.com  | 抖音
+  PASS  站点标签 www.xiaohongshu.com  | 小红书
+  PASS  站点标签 weibo.com  | 微博
+  PASS  站点标签 ixigua.com  | 西瓜视频
+  PASS  站点标签 www.youtube.com  | YouTube
+
+[3] 端到端解析（本地 mock 服务）
+  PASS  直链解析成功  | sample.mp4 / 1 候选
+  PASS  直链候选带 Referer
+  PASS  直链候选 mime 正确  | video/mp4
+  PASS  通用网页解析出多档候选  | JVM 解析测试页 / 4 候选
+  PASS  提取到 <video> 源  | [http://127.0.0.1:18892/v1080.mp4, http://127.0.0.1:18892/live.m3u8, http://127.0.0.1:18892/v720.mp4, http://127.0.0.1:18892/v480.mp4]
+  PASS  提取到内联状态源  | [http://127.0.0.1:18892/v1080.mp4, http://127.0.0.1:18892/live.m3u8, http://127.0.0.1:18892/v720.mp4, http://127.0.0.1:18892/v480.mp4]
+  PASS  HLS 源标注 hls 类型
+  SKIP  B 站真实解析  | 沙盒出口策略限制：ExtractException 读取哔哩哔哩视频信息失败
+
+[4] B 站 WBI 签名（反射调用私有实现）
+  PASS  无签名回退生成查询串  | bvid=BV1GJ411x7h7&cid=1&wts=1797442712
+  PASS  WBI 生成 w_rid  | bvid=BV1GJ411x7h7&w_rid=5f3db7a0d94dd4e5331110a36de6f094&wts=1797442712
+  PASS  w_rid 为 32 位 MD5  | w_rid=5f3db7a0d94dd4e5331110a36de6f094
+  PASS  签名参数按字典序  | bvid=BV1GJ411x7h7&w_rid=5f3db7a0d94dd4e5331110a36de6f094&wts=1797442712
+  PASS  120 档为 4K 超清  | 4K 超清
+  PASS  80 档为 1080P  | 1080P 高清
+  PASS  120 档尺寸 3840x2160  | (3840, 2160)
+
+[5] yt-dlp 版本 / 站点规则
+  PASS  内置基线 2026.12.12
+  PASS  版本号比较正确
+  PASS  站点规则解析 >= 1000  | 1356
+  PASS  规则含 bilibili
+  PASS  规则含 douyin
+  PASS  规则含 xiaohongshu
+  PASS  规则含 weibo
+  PASS  规则含 ixigua
+  PASS  规则含 youtube
+  PASS  上游最新版本 2026.12.12  | 2026.12.12 来源=github-release
+
+=== 汇总: 38 PASS / 0 FAIL / 1 SKIP ===

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android 14+ 官方位完美接口 AudioManager.setPreferredMixerAttributes 必需权限 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- 后台/锁屏保持 USB 独占不被省电策略杀掉 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Android 12+ 本地音频扫描权限分层 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- 声明 USB Host 能力（required="false" 避免无 OTG 手机在应用商店被过滤） -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
+    <application>
+        <!--
+            前台播放服务：仅在音频播放模式下保持独占输出。
+            注意：若宿主机需要通过 USB 权限保活且 targetSdk 34+，
+            可按需在宿主机 App Manifest 中追加 connectedDevice 类型并确保先获 USB 权限。
+        -->
+        <service
+            android:name=".service.UsbExclusivePlaybackService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

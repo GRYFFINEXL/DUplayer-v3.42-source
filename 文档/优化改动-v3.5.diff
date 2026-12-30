@@ -1,0 +1,2356 @@
+--- a/Android/LumenPlayer/app/build.gradle.kts	2026-11-23 21:35:22.730364800 +0800
++++ b/Android/LumenPlayer/app/build.gradle.kts	2026-11-24 23:07:44.807183300 +0800
+@@ -1,91 +1,91 @@
+-plugins {
+-    id("com.android.application")
+-    id("org.jetbrains.kotlin.android")
+-}
+-
+-// ---- v3.4 体积优化开关（全部走 -P 属性，默认值即交付形态）----
+-// 真机分发默认只打 arm64；模拟器/32 位兼容包用 -PincludeX86=true / -PincludeV7a=true 单独出。
+-val includeX86: Boolean = providers.gradleProperty("includeX86").orNull == "true"
+-val includeV7a: Boolean = providers.gradleProperty("includeV7a").orNull == "true"
+-// 把 .so 以压缩方式打进 APK（安装时解压到 /data），体积再降约 40%。
+-val compressNative: Boolean = providers.gradleProperty("compressNative").orNull == "true"
+-
+-android {
+-    namespace = "com.duplayer.app"
+-    compileSdk = 34
+-
+-    defaultConfig {
+-        applicationId = "com.duplayer.app"
+-        minSdk = 31
+-        targetSdk = 34
+-        versionCode = 4
+-        versionName = "3.4"
+-        vectorDrawables { useSupportLibrary = true }
+-        // 真机分发只保留 arm64（minSdk 31 → Android 12+ 真机均为 64 位）。
+-        // 需要模拟器/32 位兼容时用 -PincludeX86=true / -PincludeV7a=true 单独出测试包。
+-        ndk {
+-            val abis = mutableListOf("arm64-v8a")
+-            if (includeX86) abis += "x86_64"
+-            if (includeV7a) abis += "armeabi-v7a"
+-            abiFilters += abis
+-        }
+-        // 只打包中文/英文资源，砍掉三方库带来的几十种语言 strings
+-        resourceConfigurations += listOf("zh", "en")
+-    }
+-
+-    buildTypes {
+-        release {
+-            // 只删未引用代码 + 不混淆（VLC JNI 靠类名/方法名回调，混淆必崩）
+-            isMinifyEnabled = true
+-            isShrinkResources = true
+-            isDebuggable = false
+-            isJniDebuggable = false
+-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+-        }
+-    }
+-    compileOptions {
+-        sourceCompatibility = JavaVersion.VERSION_17
+-        targetCompatibility = JavaVersion.VERSION_17
+-    }
+-    kotlinOptions { jvmTarget = "17" }
+-    buildFeatures { compose = true }
+-    composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+-    packaging {
+-        // 仅在 -PcompressNative=true 时压缩原生库（AGP 8.5 只支持 android 顶层 packaging）
+-        jniLibs { useLegacyPackaging = compressNative }
+-        resources {
+-            excludes += setOf(
+-                "/META-INF/{AL2.0,LGPL2.1}",
+-                "/META-INF/LICENSE*",
+-                "/META-INF/NOTICE*",
+-                "/META-INF/*.kotlin_module",
+-                "/META-INF/DEPENDENCIES",
+-                "/META-INF/INDEX.LIST",
+-                "/META-INF/version"
+-            )
+-        }
+-    }
+-    bundle { language { enableSplit = true } }
+-}
+-
+-dependencies {
+-    implementation("androidx.core:core-ktx:1.13.1")
+-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+-    implementation("androidx.activity:activity-compose:1.9.2")
+-    implementation(platform("androidx.compose:compose-bom:2024.09.02"))
+-    implementation("androidx.compose.ui:ui")
+-    implementation("androidx.compose.ui:ui-graphics")
+-    implementation("androidx.compose.ui:ui-tooling-preview")
+-    implementation("androidx.compose.material3:material3")
+-    implementation("androidx.compose.material:material-icons-extended")
+-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
+-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+-    implementation("androidx.media:media:1.7.0")   // 通知栏媒体控制
+-    implementation("androidx.datastore:datastore-preferences:1.1.7") // 液态玻璃配置（禁 SharedPreferences）
+-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+-
+-    // v3.4：移除 io.coil-kt:coil-compose（全源码 0 引用，纯体积负担）
+-    implementation("org.videolan.android:libvlc-all:3.6.0")
+-
+-    debugImplementation("androidx.compose.ui:ui-tooling")
+-}
++plugins {
++    id("com.android.application")
++    id("org.jetbrains.kotlin.android")
++}
++
++// ---- v3.4 体积优化开关（全部走 -P 属性，默认值即交付形态）----
++// 真机分发默认只打 arm64；模拟器/32 位兼容包用 -PincludeX86=true / -PincludeV7a=true 单独出。
++val includeX86: Boolean = providers.gradleProperty("includeX86").orNull == "true"
++val includeV7a: Boolean = providers.gradleProperty("includeV7a").orNull == "true"
++// 把 .so 以压缩方式打进 APK（安装时解压到 /data），体积再降约 40%。
++val compressNative: Boolean = providers.gradleProperty("compressNative").orNull == "true"
++
++android {
++    namespace = "com.duplayer.app"
++    compileSdk = 34
++
++    defaultConfig {
++        applicationId = "com.duplayer.app"
++        minSdk = 31
++        targetSdk = 34
++        versionCode = 5
++        versionName = "3.5"
++        vectorDrawables { useSupportLibrary = true }
++        // 真机分发只保留 arm64（minSdk 31 → Android 12+ 真机均为 64 位）。
++        // 需要模拟器/32 位兼容时用 -PincludeX86=true / -PincludeV7a=true 单独出测试包。
++        ndk {
++            val abis = mutableListOf("arm64-v8a")
++            if (includeX86) abis += "x86_64"
++            if (includeV7a) abis += "armeabi-v7a"
++            abiFilters += abis
++        }
++        // 只打包中文/英文资源，砍掉三方库带来的几十种语言 strings
++        resourceConfigurations += listOf("zh", "en")
++    }
++
++    buildTypes {
++        release {
++            // 只删未引用代码 + 不混淆（VLC JNI 靠类名/方法名回调，混淆必崩）
++            isMinifyEnabled = true
++            isShrinkResources = true
++            isDebuggable = false
++            isJniDebuggable = false
++            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
++        }
++    }
++    compileOptions {
++        sourceCompatibility = JavaVersion.VERSION_17
++        targetCompatibility = JavaVersion.VERSION_17
++    }
++    kotlinOptions { jvmTarget = "17" }
++    buildFeatures { compose = true }
++    composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
++    packaging {
++        // 仅在 -PcompressNative=true 时压缩原生库（AGP 8.5 只支持 android 顶层 packaging）
++        jniLibs { useLegacyPackaging = compressNative }
++        resources {
++            excludes += setOf(
++                "/META-INF/{AL2.0,LGPL2.1}",
++                "/META-INF/LICENSE*",
++                "/META-INF/NOTICE*",
++                "/META-INF/*.kotlin_module",
++                "/META-INF/DEPENDENCIES",
++                "/META-INF/INDEX.LIST",
++                "/META-INF/version"
++            )
++        }
++    }
++    bundle { language { enableSplit = true } }
++}
++
++dependencies {
++    implementation("androidx.core:core-ktx:1.13.1")
++    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
++    implementation("androidx.activity:activity-compose:1.9.2")
++    implementation(platform("androidx.compose:compose-bom:2024.09.02"))
++    implementation("androidx.compose.ui:ui")
++    implementation("androidx.compose.ui:ui-graphics")
++    implementation("androidx.compose.ui:ui-tooling-preview")
++    implementation("androidx.compose.material3:material3")
++    implementation("androidx.compose.material:material-icons-extended")
++    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
++    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
++    implementation("androidx.media:media:1.7.0")   // 通知栏媒体控制
++    implementation("androidx.datastore:datastore-preferences:1.1.7") // 液态玻璃配置（禁 SharedPreferences）
++    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
++
++    // v3.4：移除 io.coil-kt:coil-compose（全源码 0 引用，纯体积负担）
++    implementation("org.videolan.android:libvlc-all:3.6.0")
++
++    debugImplementation("androidx.compose.ui:ui-tooling")
++}
+--- a/Android/LumenPlayer/app/src/main/assets/splash.html	1970-01-01 08:00:00.000000000 +0800
++++ b/Android/LumenPlayer/app/src/main/assets/splash.html	2026-11-24 23:07:42.524638000 +0800
+@@ -0,0 +1,321 @@
++<!DOCTYPE html>
++<html lang="zh-CN">
++<head>
++<meta charset="UTF-8" />
++<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
++<title>DUplayer · 专业视频播放器</title>
++<style>
++:root{
++  --bg:#03050b;
++  --cyan:#38f8ff;
++  --blue:#3d7bff;
++  --violet:#a45cff;
++  --ink:#eaf6ff;
++}
++*{box-sizing:border-box}
++html,body{height:100%;margin:0}
++body{
++  background:var(--bg);
++  color:var(--ink);
++  font-family:"WenQuanYi Micro Hei","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
++  overflow:hidden;
++}
++
++/* 开屏消失后露出的播放器主界面 */
++.player-shell{
++  position:absolute;inset:0;
++  display:flex;flex-direction:column;gap:18px;
++  padding:clamp(16px,3vw,36px);
++  background:
++    radial-gradient(circle at 50% 40%,rgba(30,70,140,.18),transparent 55%),
++    linear-gradient(160deg,#060a14,#02040a 70%);
++  opacity:.45;transform:scale(.992);
++  transition:opacity .55s ease,transform .55s ease;
++}
++body.ready .player-shell{opacity:1;transform:none}
++.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px}
++.brand{font-size:18px;font-weight:800;letter-spacing:.06em}
++.brand b{color:var(--cyan);text-shadow:0 0 14px rgba(56,248,255,.55)}
++.chips{display:flex;gap:8px;flex-wrap:wrap}
++.chips span{
++  font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
++  letter-spacing:.14em;color:rgba(180,220,255,.7);
++  border:1px solid rgba(90,170,240,.22);border-radius:999px;
++  padding:7px 11px;background:rgba(20,45,80,.22);
++}
++.viewport{
++  position:relative;flex:1;min-height:0;
++  display:grid;place-items:center;overflow:hidden;
++  border:1px solid rgba(90,170,240,.18);border-radius:18px;
++  background:linear-gradient(135deg,rgba(18,38,72,.55),rgba(8,16,32,.75));
++}
++.viewport::before{
++  content:"";position:absolute;inset:0;
++  background:radial-gradient(circle at 50% 45%,rgba(56,248,255,.09),transparent 48%);
++}
++.play-btn{
++  position:relative;width:78px;height:78px;border-radius:50%;
++  display:grid;place-items:center;
++  border:1px solid rgba(56,248,255,.5);
++  background:rgba(8,24,46,.55);
++  box-shadow:0 0 46px rgba(56,248,255,.14),inset 0 0 24px rgba(56,248,255,.08);
++}
++.play-btn::after{
++  content:"";margin-left:6px;
++  border-left:20px solid var(--cyan);
++  border-top:12px solid transparent;
++  border-bottom:12px solid transparent;
++  filter:drop-shadow(0 0 8px rgba(56,248,255,.7));
++}
++.hint{
++  position:absolute;bottom:20px;margin:0;
++  font-size:11px;letter-spacing:.22em;color:rgba(170,215,250,.5);
++}
++.controls{display:flex;align-items:center;gap:14px;height:30px}
++.time{font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;color:rgba(180,220,255,.6)}
++.track{flex:1;height:4px;border-radius:4px;background:rgba(120,180,240,.14);position:relative;overflow:hidden}
++.track i{position:absolute;left:0;top:0;bottom:0;width:18%;border-radius:4px;background:linear-gradient(90deg,var(--blue),var(--cyan));box-shadow:0 0 12px rgba(56,248,255,.5)}
++
++/* ===== 2 秒开屏层 ===== */
++.splash{
++  position:fixed;inset:0;z-index:99;
++  display:grid;place-items:center;
++  overflow:hidden;isolation:isolate;
++  background:
++    radial-gradient(circle at 50% 44%,rgba(34,92,190,.30),transparent 44%),
++    radial-gradient(circle at 78% 16%,rgba(150,70,255,.18),transparent 36%),
++    radial-gradient(circle at 18% 82%,rgba(56,248,255,.10),transparent 34%),
++    #03050b;
++  animation:splashExit 2s cubic-bezier(.65,0,.25,1) forwards;
++}
++.grid{
++  position:absolute;inset:-35%;
++  background-image:
++    linear-gradient(rgba(90,190,255,.10) 1px,transparent 1px),
++    linear-gradient(90deg,rgba(90,190,255,.10) 1px,transparent 1px);
++  background-size:48px 48px;
++  transform:perspective(620px) rotateX(62deg) translateY(16%) scale(1.35);
++  transform-origin:center bottom;
++  -webkit-mask-image:radial-gradient(ellipse at 50% 55%,#000 0%,transparent 68%);
++  mask-image:radial-gradient(ellipse at 50% 55%,#000 0%,transparent 68%);
++  animation:gridFlow 2s linear infinite;
++}
++.glow{
++  position:absolute;width:min(72vmin,620px);aspect-ratio:1;border-radius:50%;
++  background:radial-gradient(circle,rgba(56,248,255,.20),rgba(61,123,255,.09) 42%,transparent 70%);
++  filter:blur(14px);animation:breathe 1.5s ease-in-out infinite;
++}
++.orbit{
++  position:absolute;width:min(58vmin,430px);aspect-ratio:1;
++  display:grid;place-items:center;opacity:.8;
++}
++.orbit i{position:absolute;display:block;border-radius:50%;border:1px solid rgba(90,180,255,.20)}
++.orbit i:nth-child(1){
++  inset:0;border-top-color:var(--cyan);border-right-color:rgba(56,248,255,.34);
++  box-shadow:0 0 26px rgba(56,248,255,.10);
++  animation:spin 1.5s linear infinite;
++}
++.orbit i:nth-child(2){
++  inset:12%;border-style:dashed;border-color:rgba(164,92,255,.28);border-left-color:var(--violet);
++  animation:spinReverse 2.4s linear infinite;
++}
++.orbit i:nth-child(3){
++  inset:27%;border-color:rgba(56,248,255,.12);
++  box-shadow:inset 0 0 34px rgba(56,248,255,.10);
++}
++.beam{
++  position:absolute;left:0;right:0;height:130px;
++  background:linear-gradient(180deg,transparent,rgba(56,248,255,.075),transparent);
++  animation:beam 1.4s linear infinite;
++}
++.scan{
++  position:absolute;inset:0;pointer-events:none;mix-blend-mode:overlay;
++  background:repeating-linear-gradient(0deg,rgba(255,255,255,.028) 0 1px,transparent 1px 4px);
++}
++.particles{position:absolute;inset:0;pointer-events:none}
++.particle{
++  position:absolute;width:var(--size);height:var(--size);border-radius:50%;
++  background:var(--cyan);box-shadow:0 0 9px var(--cyan);opacity:0;
++  animation:rise var(--d) linear var(--delay) infinite;
++}
++.corner{
++  --pad:26px;position:absolute;width:34px;height:34px;
++  border:1px solid rgba(56,248,255,.55);
++  animation:cornerPulse 1.1s ease-in-out infinite;
++}
++.corner.tl{top:var(--pad);left:var(--pad);border-right:0;border-bottom:0}
++.corner.tr{top:var(--pad);right:var(--pad);border-left:0;border-bottom:0;animation-delay:.2s}
++.corner.bl{bottom:var(--pad);left:var(--pad);border-right:0;border-top:0;animation-delay:.4s}
++.corner.br{bottom:var(--pad);right:var(--pad);border-left:0;border-top:0;animation-delay:.6s}
++
++.content{
++  position:relative;z-index:3;
++  display:flex;flex-direction:column;align-items:center;gap:18px;
++  padding:0 20px;text-align:center;
++}
++.eyebrow{
++  font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
++  letter-spacing:.42em;color:rgba(150,225,255,.78);
++  animation:fadeSlide .5s .05s both;
++}
++.eyebrow::before{
++  content:"";display:inline-block;width:6px;height:6px;margin-right:10px;
++  vertical-align:middle;border-radius:50%;background:var(--cyan);
++  box-shadow:0 0 10px var(--cyan);animation:blink .7s steps(1) infinite;
++}
++.logo{
++  position:relative;margin:0;
++  display:inline-flex;align-items:baseline;
++  font-size:clamp(50px,11vw,104px);line-height:.95;font-weight:800;
++  letter-spacing:-.045em;white-space:nowrap;
++  animation:logoIn .55s cubic-bezier(.16,1,.3,1) both;
++}
++.logo .du{
++  background:linear-gradient(120deg,#8ffcff,#3d7bff 55%,#b06bff);
++  -webkit-background-clip:text;background-clip:text;
++  color:transparent;-webkit-text-fill-color:transparent;
++  filter:drop-shadow(0 0 18px rgba(56,248,255,.45));
++}
++.logo .player{
++  color:#f2f8ff;text-shadow:0 0 24px rgba(120,190,255,.38);
++  animation:playerGlow 1.1s .55s ease-in-out infinite;
++}
++.logo::after{
++  content:"";position:absolute;inset:-24% -12%;pointer-events:none;
++  background:linear-gradient(100deg,transparent 40%,rgba(255,255,255,.20) 50%,transparent 60%);
++  mix-blend-mode:screen;transform:translateX(-130%);
++  animation:sweep 1.05s .38s ease-in-out both;
++}
++.tagline{
++  position:relative;margin:0;padding:0 42px;
++  font-size:clamp(13px,2.4vw,17px);letter-spacing:.22em;
++  color:rgba(222,240,255,.88);
++  animation:tagIn .5s .32s both;
++}
++.tagline::before,.tagline::after{
++  content:"";position:absolute;top:50%;width:26px;height:1px;
++}
++.tagline::before{left:0;background:linear-gradient(90deg,transparent,var(--cyan))}
++.tagline::after{right:0;background:linear-gradient(90deg,var(--cyan),transparent)}
++.loader{
++  position:relative;width:min(240px,62vw);height:2px;overflow:hidden;
++  background:rgba(120,190,255,.14);
++  animation:fadeSlide .4s .45s both;
++}
++.loader i{
++  position:absolute;inset:0 auto 0 0;width:0;
++  background:linear-gradient(90deg,var(--blue),var(--cyan));
++  box-shadow:0 0 12px var(--cyan);
++  animation:load 1.55s .25s cubic-bezier(.3,.1,.2,1) forwards;
++}
++.meta{
++  display:flex;gap:22px;
++  font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
++  letter-spacing:.24em;color:rgba(130,195,235,.55);
++  animation:fadeSlide .4s .5s both;
++}
++
++@keyframes splashExit{
++  0%,72%{opacity:1;transform:scale(1);filter:blur(0)}
++  84%{opacity:.92;transform:scale(1.025);filter:blur(2px)}
++  99%{visibility:visible}
++  100%{opacity:0;transform:scale(1.11);filter:blur(16px);visibility:hidden}
++}
++@keyframes gridFlow{from{background-position:0 0}to{background-position:0 48px}}
++@keyframes breathe{0%,100%{transform:scale(.92);opacity:.55}50%{transform:scale(1.08);opacity:1}}
++@keyframes spin{to{transform:rotate(360deg)}}
++@keyframes spinReverse{to{transform:rotate(-360deg)}}
++@keyframes beam{from{transform:translateY(-20vh)}to{transform:translateY(120vh)}}
++@keyframes rise{
++  0%{transform:translateY(24px) scale(.6);opacity:0}
++  28%{opacity:.85}
++  100%{transform:translateY(-140px) scale(1.2);opacity:0}
++}
++@keyframes cornerPulse{0%,100%{opacity:.35}50%{opacity:.95}}
++@keyframes blink{50%{opacity:.2}}
++@keyframes fadeSlide{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
++@keyframes logoIn{
++  from{opacity:0;transform:translateY(16px) scale(.96);letter-spacing:.18em;filter:blur(14px)}
++  to{opacity:1;transform:none;letter-spacing:-.045em;filter:blur(0)}
++}
++@keyframes playerGlow{
++  0%,100%{text-shadow:0 0 22px rgba(120,190,255,.30)}
++  50%{text-shadow:0 0 34px rgba(180,225,255,.62),0 0 70px rgba(56,248,255,.20)}
++}
++@keyframes sweep{to{transform:translateX(130%)}}
++@keyframes tagIn{
++  from{opacity:0;transform:translateY(8px);letter-spacing:.5em;filter:blur(4px)}
++  to{opacity:1;transform:none;letter-spacing:.22em;filter:blur(0)}
++}
++@keyframes load{from{width:0}to{width:100%}}
++
++@media (max-width:520px){
++  .corner{--pad:16px;width:24px;height:24px}
++  .chips span:nth-child(3){display:none}
++  .meta{gap:14px;letter-spacing:.16em}
++  .tagline{padding:0 30px;letter-spacing:.14em}
++}
++</style>
++</head>
++<body>
++
++<main class="player-shell" aria-label="DUplayer 播放器主界面">
++  <header class="topbar">
++    <div class="brand"><b>DU</b>player</div>
++    <div class="chips"><span>本地</span><span>网络流</span><span>4K HDR</span></div>
++  </header>
++  <section class="viewport">
++    <div class="play-btn" aria-hidden="true"></div>
++    <p class="hint">开屏结束 · 播放器已就绪</p>
++  </section>
++  <footer class="controls">
++    <span class="time">00:00</span>
++    <div class="track"><i></i></div>
++    <span class="time">--:--</span>
++  </footer>
++</main>
++
++<div class="splash" id="splash" aria-hidden="true">
++  <div class="grid"></div>
++  <div class="glow"></div>
++  <div class="orbit"><i></i><i></i><i></i></div>
++  <div class="particles" id="particles"></div>
++  <div class="beam"></div>
++  <div class="scan"></div>
++  <span class="corner tl"></span><span class="corner tr"></span>
++  <span class="corner bl"></span><span class="corner br"></span>
++
++  <div class="content">
++    <div class="eyebrow">INITIALIZING CORE</div>
++    <h1 class="logo"><span class="du">DU</span><span class="player">player</span></h1>
++    <p class="tagline">专业视频播放器兼容任何视频</p>
++    <div class="loader"><i></i></div>
++    <div class="meta"><span>CODEC · ALL</span><span>LOAD 2.0S</span></div>
++  </div>
++</div>
++
++<script>
++(function(){
++  const DURATION = 2000; /* 开屏只存在 2 秒，与 CSS 动画时长一致 */
++  const splash = document.getElementById('splash');
++  const field = document.getElementById('particles');
++
++  for(let i=0;i<20;i++){
++    const p = document.createElement('span');
++    p.className = 'particle';
++    p.style.left = (Math.random()*100).toFixed(2) + '%';
++    p.style.top = (55 + Math.random()*45).toFixed(2) + '%';
++    p.style.setProperty('--d', (0.9 + Math.random()*1.1).toFixed(2) + 's');
++    p.style.setProperty('--delay', (-Math.random()*1.8).toFixed(2) + 's');
++    p.style.setProperty('--size', (1 + Math.random()*2).toFixed(1) + 'px');
++    field.appendChild(p);
++  }
++
++  window.setTimeout(function(){
++    splash.remove();
++    document.body.classList.add('ready');
++  }, DURATION);
++})();
++</script>
++</body>
++</html>
+--- a/Android/LumenPlayer/app/src/main/java/com/duplayer/app/MainActivity.kt	2026-11-23 21:35:22.740874500 +0800
++++ b/Android/LumenPlayer/app/src/main/java/com/duplayer/app/MainActivity.kt	2026-11-24 23:07:43.074145500 +0800
+@@ -1,552 +1,625 @@
+-package com.duplayer.app
+-
+-import android.app.PictureInPictureParams
+-import android.content.BroadcastReceiver
+-import android.content.Context
+-import android.content.Intent
+-import android.content.IntentFilter
+-import android.net.Uri
+-import android.os.Build
+-import android.os.Bundle
+-import android.provider.OpenableColumns
+-import android.util.Rational
+-import android.view.WindowManager
+-import androidx.activity.ComponentActivity
+-import androidx.activity.compose.BackHandler
+-import androidx.activity.compose.setContent
+-import androidx.activity.enableEdgeToEdge
+-import androidx.compose.foundation.lazy.LazyColumn
+-import androidx.compose.foundation.lazy.rememberLazyListState
+-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+-import androidx.compose.runtime.*
+-import androidx.core.view.WindowCompat
+-import androidx.core.view.WindowInsetsCompat
+-import com.duplayer.app.data.MediaItem
+-import com.duplayer.app.data.MediaRepository
+-import com.duplayer.app.data.MediaType
+-import com.duplayer.app.data.PlayOptions
+-import com.duplayer.app.data.SettingsStore
+-import com.duplayer.app.player.MediaNotification
+-import com.duplayer.app.player.VlcEngine
+-import com.duplayer.app.ui.DuPlayerTheme
+-import com.duplayer.app.ui.HomeScreen
+-import com.duplayer.app.ui.PlayerScreen
+-import com.duplayer.app.ui.SettingsScreen
+-import com.duplayer.app.ui.glass.GlassCapabilities
+-import com.duplayer.app.ui.glass.GlassMonitor
+-import com.duplayer.app.ui.ValentineScreen
+-import com.duplayer.app.ui.DisclaimerScreen
+-import com.duplayer.app.viewmodel.PlayerViewModel
+-import kotlinx.coroutines.Dispatchers
+-import kotlinx.coroutines.delay
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.StateFlow
+-import kotlinx.coroutines.withContext
+-
+-class MainActivity : ComponentActivity() {
+-
+-    private lateinit var store: SettingsStore
+-    private lateinit var vm: PlayerViewModel
+-    private var engine: VlcEngine? = null
+-
+-    private val _screen = MutableStateFlow("home")     // home | player | settings
+-    private val screenFlow: StateFlow<String> = _screen
+-    private val _playing = MutableStateFlow<MediaItem?>(null)
+-    private val _queue = MutableStateFlow<List<MediaItem>>(emptyList())
+-    private val _pipMode = MutableStateFlow(false)
+-    private val _playOptions = MutableStateFlow(PlayOptions())
+-    private val _playToken = MutableStateFlow(0)
+-    private var settingsFrom = "home"
+-    private var fullscreen = false
+-    private var pipRequested = false
+-    private var afterDisclaimer = "home"
+-
+-    /** 状态栏按钮：播放暂停 / 上一首 / 下一首 */
+-    private val notifyReceiver = object : BroadcastReceiver() {
+-        override fun onReceive(context: Context, intent: Intent) {
+-            when (intent.action) {
+-                MediaNotification.ACTION_PLAY -> if (engine?.state?.value?.playing == true)
+-                    engine?.pause() else engine?.resume()
+-                MediaNotification.ACTION_PREV -> go(-1, true)
+-                MediaNotification.ACTION_NEXT -> go(1, true)
+-            }
+-        }
+-    }
+-
+-    override fun onCreate(savedInstanceState: Bundle?) {
+-        super.onCreate(savedInstanceState)
+-        enableEdgeToEdge()
+-        GlassCapabilities.compute(applicationContext)
+-        GlassMonitor.install(application)
+-
+-        store = SettingsStore(applicationContext)
+-        vm = PlayerViewModel(application, store)
+-        engine = VlcEngine(this, store.state.value)
+-        WindowCompat.setDecorFitsSystemWindows(window, false)
+-
+-        // Android 13+ 必须运行时申请通知权限，否则下拉状态栏看不到播放通知。
+-        // 首次启动时先显示免责声明，同意后再申请，避免两个弹窗叠加。
+-        if (store.isDisclaimerAccepted()) askNotificationPermission()
+-        // 显式注册（RECEIVER_NOT_EXPORTED）：targetSdk 34 下不带 flags 会抛异常被吞，
+-        // 导致通知栏播放/暂停/上一首/下一首全部失效
+-        try {
+-            androidx.core.content.ContextCompat.registerReceiver(
+-                this, notifyReceiver,
+-                IntentFilter().apply {
+-                    addAction(MediaNotification.ACTION_PLAY)
+-                    addAction(MediaNotification.ACTION_PREV)
+-                    addAction(MediaNotification.ACTION_NEXT)
+-                },
+-                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+-            )
+-        } catch (_: Throwable) {}
+-
+-        val external = itemFromIntent(intent)
+-        if (external != null) {
+-            _playing.value = external
+-            _queue.value = listOf(external)
+-            afterDisclaimer = "player"
+-        }
+-        // 首次使用必须先阅读并同意免责声明；同意后写入标记，之后永不再弹
+-        if (!store.isDisclaimerAccepted()) _screen.value = "disclaimer"
+-        else if (external != null) _screen.value = "player"
+-
+-        engine?.onEndReached = { runOnUiThread { handleEnd() } }
+-
+-        setContent {
+-            val settings by store.state.collectAsState()
+-            DuPlayerTheme(
+-                skinId = settings.skinId,
+-                language = settings.language,
+-                customSkinPath = settings.customSkinPath
+-            ) {
+-                val screen by screenFlow.collectAsState()
+-                val item by _playing.collectAsState()
+-                val queue by _queue.collectAsState()
+-                val pipMode by _pipMode.collectAsState()
+-                val playOptions by _playOptions.collectAsState()
+-                val playToken by _playToken.collectAsState()
+-                val all by vm.all.collectAsState()
+-
+-                // 媒体库滚动位置：跨播放页 / 设置页切换保持，不回到列表顶部
+-                val libraryListState = rememberLazyListState()
+-                val libraryGridState = rememberLazyGridState()
+-
+-                // 下拉状态栏媒体控制：实时更新封面/标题/进度/上下首
+-                // v3.4：旧实现每 1000ms 在主线程调 getThumbnail/getAlbumArt ——
+-                // MKV/AVI/4K 会走 MediaMetadataRetriever 每秒解码一整帧 4K，再跨 Binder
+-                // 塞进 MediaSession 与通知，是第二大热源。改为「每个条目只解码一次
+-                // + IO 线程 + 512px + 2s/4s 刷新」。
+-                val npItem by _playing.collectAsState()
+-                LaunchedEffect(npItem?.id, npItem?.type, screen) {
+-                    var artId: Long = Long.MIN_VALUE
+-                    var art: android.graphics.Bitmap? = null
+-                    while (true) {
+-                        val cur = npItem
+-                        val e = engine
+-                        if (screen == "player" && cur != null && e != null) {
+-                            if (artId != cur.id) {
+-                                artId = cur.id
+-                                // 缓存命中后这里是一次内存查表；未命中才真正解码，且只在 IO 线程
+-                                art = withContext(Dispatchers.IO) {
+-                                    runCatching {
+-                                        MediaRepository.getNotificationArt(this@MainActivity, cur)
+-                                            ?: store.getCover(cur.id)
+-                                    }.getOrNull()
+-                                }
+-                            }
+-                            val st = e.state.value
+-                            MediaNotification.update(
+-                                this@MainActivity, cur.name,
+-                                if (cur.isVideo) "视频 · ${cur.ext}" else "音频 · ${cur.ext}",
+-                                st.playing, e.getTime(),
+-                                e.getLength().let { if (it > 0) it else cur.duration },
+-                                art, hasPrev = true, hasNext = true
+-                            )
+-                        } else {
+-                            MediaNotification.hide(this@MainActivity)
+-                            artId = Long.MIN_VALUE
+-                            art = null
+-                        }
+-                        delay(if (engine?.state?.value?.playing == true) 2000L else 4000L)
+-                    }
+-                }
+-
+-                LaunchedEffect(settings.keepScreenOn) {
+-                    if (settings.keepScreenOn)
+-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+-                }
+-
+-                // 系统返回键：播放页 → 媒体库；设置页 → 来源页
+-                BackHandler(enabled = screen != "home") {
+-                    when (screen) {
+-                        "player" -> leavePlayer()
+-                        "settings" -> _screen.value = settingsFrom
+-                        "valentine" -> _screen.value = "home"
+-                        "disclaimer" -> Unit   // 首次必须确认，不允许返回键跳过
+-                    }
+-                }
+-
+-                when (screen) {
+-                    "home" -> HomeScreen(
+-                        vm = vm,
+-                        listState = libraryListState,
+-                        gridState = libraryGridState,
+-                        onPlay = { picked, list, options ->
+-                            _queue.value = list
+-                            _playOptions.value = options
+-                            _playToken.value++
+-                            vm.setCurrent(picked)
+-                            _playing.value = picked
+-                            _screen.value = "player"
+-                        },
+-                        onSettings = {
+-                            settingsFrom = "home"
+-                            _screen.value = "settings"
+-                        }
+-                    )
+-                    "settings" -> SettingsScreen(
+-                        store = store,
+-                        engine = engine!!,
+-                        libraryCount = all.size,
+-                        onBack = { _screen.value = settingsFrom },
+-                        onRescan = { vm.scan() },
+-                        onValentine = { _screen.value = "valentine" }
+-                    )
+-                    "valentine" -> ValentineScreen(onBack = { _screen.value = "home" })
+-                    "disclaimer" -> DisclaimerScreen(onAgree = {
+-                        store.acceptDisclaimer()
+-                        askNotificationPermission()
+-                        _screen.value = afterDisclaimer
+-                    })
+-                    "player" -> if (item != null) {
+-                        val idx = queue.indexOfFirst { it.id == item!!.id && it.type == item!!.type }
+-                        PlayerScreen(
+-                            item = item!!,
+-                            engine = engine!!,
+-                            store = store,
+-                            queue = queue,
+-                            playOptions = playOptions,
+-                            playToken = playToken,
+-                            hasPrev = idx > 0,
+-                            hasNext = idx >= 0 && idx < queue.size - 1,
+-                            pipMode = pipMode,
+-                            onPrev = { go(-1) },
+-                            onNext = { go(1) },
+-                            onBack = { leavePlayer() },
+-                            onSelectItem = { picked ->
+-                                saveCurrentPosition()
+-                                _playOptions.value = PlayOptions()
+-                                _playToken.value++
+-                                vm.setCurrent(picked)
+-                                _playing.value = picked
+-                            },
+-                            onPip = { enterPip() },
+-                            onToggleFullscreen = { toggleFullscreen() },
+-                            onBrightness = { v -> setBrightness(v) },
+-                            onSettings = {
+-                                settingsFrom = "player"
+-                                _screen.value = "settings"
+-                            },
+-                            onSubtitleImported = { path -> vm.attachSubtitle(path) }
+-                        )
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    override fun onNewIntent(intent: Intent) {
+-        super.onNewIntent(intent)
+-        val item = itemFromIntent(intent) ?: return
+-        _playOptions.value = PlayOptions()
+-        _playToken.value++
+-        _playing.value = item
+-        _queue.value = listOf(item)
+-        _screen.value = "player"
+-    }
+-
+-    /** Android 13+ 通知权限申请（只弹一次，系统自动记忆） */
+-    private fun askNotificationPermission() {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+-            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+-            try {
+-                requestPermissions(
+-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100
+-                )
+-            } catch (_: Throwable) {}
+-        }
+-    }
+-
+-    private fun itemFromIntent(intent: Intent?): MediaItem? {
+-        val uri = intent?.data ?: return null
+-        if (intent.action != Intent.ACTION_VIEW) return null
+-        val name = try {
+-            contentResolver.query(uri, null, null, null, null)?.use { c ->
+-                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+-                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+-            }
+-        } catch (_: Exception) { null } ?: uri.lastPathSegment ?: "外部媒体"
+-        val size = try {
+-            contentResolver.query(uri, null, null, null, null)?.use { c ->
+-                val i = c.getColumnIndex(OpenableColumns.SIZE)
+-                if (i >= 0 && c.moveToFirst()) c.getLong(i) else 0L
+-            }
+-        } catch (_: Exception) { 0L } ?: 0L
+-        val mime = try { contentResolver.getType(uri) ?: "" } catch (_: Exception) { "" }
+-        val video = mime.startsWith("video") || MediaRepository.isVideoName(name)
+-        return MediaItem(
+-            id = -System.currentTimeMillis(),
+-            uri = uri.toString(),
+-            name = name,
+-            type = if (video) MediaType.VIDEO else MediaType.AUDIO,
+-            duration = 0L,
+-            size = size,
+-            bucket = "外部打开",
+-            mime = mime,
+-            dateAdded = System.currentTimeMillis() / 1000,
+-            path = if (uri.scheme == "file") uri.path ?: "" else ""
+-        )
+-    }
+-
+-    /**
+-     * force = 来自状态栏通知：忽略单曲循环/随机，必须切歌；
+-     * 且 Activity 可能处于后台（Compose 不重组），延迟校验后直接驱动引擎，
+-     * 避免「点了上一首/下一首没反应」。
+-     */
+-    private fun go(delta: Int, force: Boolean = false) {
+-        val list = _queue.value
+-        val cur = _playing.value ?: return
+-        val s = store.state.value
+-        val i = list.indexOfFirst { it.id == cur.id && it.type == cur.type }
+-        val next = when {
+-            s.shuffle && !force && list.size > 1 -> list.filter { it.id != cur.id }.randomOrNull()
+-            delta > 0 -> list.getOrNull(i + 1)
+-                ?: if (force || s.repeatMode == 0) list.firstOrNull() else null
+-            delta < 0 -> list.getOrNull(i - 1)
+-                ?: if (force || s.repeatMode == 0) list.lastOrNull() else null
+-            else -> null
+-        }
+-        if (next != null) {
+-            saveCurrentPosition()
+-            _playOptions.value = PlayOptions()
+-            _playToken.value++
+-            vm.setCurrent(next)
+-            _playing.value = next
+-            if (force) {
+-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+-                    // 前台时 Compose 已重组并 play，避免重复重开；后台时补一次
+-                    if (engine?.currentItemKey() != "${next.id}_${next.type}") {
+-                        val r = if (store.state.value.resumePlayback) store.getPosition(next.id) else 0L
+-                        engine?.play(next, if (r > 3000) r else 0L)
+-                    }
+-                }, 500)
+-            }
+-        }
+-    }
+-
+-    private fun handleEnd() {
+-        val s = store.state.value
+-        val cur = _playing.value ?: return
+-        if (s.repeatMode == 1) { engine?.play(cur); return }
+-        if (!s.autoNext) return
+-        val list = _queue.value
+-        if (list.isEmpty()) return
+-        val start = list.indexOfFirst { it.id == cur.id && it.type == cur.type }
+-        var idx = start
+-        var target: MediaItem? = null
+-        for (n in 1..minOf(12, list.size + 1)) {
+-            idx = if (idx + 1 >= list.size) {
+-                if (s.repeatMode == 0) 0 else -1
+-            } else idx + 1
+-            if (idx < 0) break
+-            val m = list[idx]
+-            if (m.duration !in 1L..1500L) { target = m; break }
+-        }
+-        if (target != null) {
+-            saveCurrentPosition()
+-            _playOptions.value = PlayOptions()
+-            _playToken.value++
+-            vm.setCurrent(target)
+-            _playing.value = target
+-        }
+-    }
+-
+-    /** 在 stop / 切歌前保存进度，保证再次点击同一文件从上次位置继续 */
+-    private fun saveCurrentPosition() {
+-        val cur = _playing.value ?: return
+-        if (!store.state.value.resumePlayback) return
+-        val e = engine ?: return
+-        val t = try { e.getTime() } catch (_: Throwable) { 0L }
+-        val len = try { e.getLength() } catch (_: Throwable) { 0L }
+-        // len=0（VLC 尚未报出长度）时不能用 t >= -3000 判定片尾，否则会误清除合法进度
+-        if (t > 3000 && (len <= 0 || t < len - 3000)) store.setPosition(cur.id, t)
+-        else if (len > 0 && t >= len - 3000) store.clearPosition(cur.id)
+-    }
+-
+-    private fun leavePlayer() {
+-        saveCurrentPosition()
+-        engine?.setBackgroundSuspended(false)
+-        engine?.stop()
+-        _playing.value = null
+-        _screen.value = "home"
+-        setBrightness(-1f)
+-        if (fullscreen) toggleFullscreen()
+-    }
+-
+-    // ---------- 画中画 ----------
+-    private fun enterPip() {
+-        val item = _playing.value ?: return
+-        if (!item.isVideo) return
+-        if (store.state.value.audioOnlyMode) return   // 纯音频模式不进 PiP
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-            val ratio = if (item.width > 0 && item.height > 0)
+-                Rational(item.width, item.height) else Rational(16, 9)
+-            val clamped = when {
+-                ratio.toFloat() > 2.39f -> Rational(239, 100)
+-                ratio.toFloat() < 0.42f -> Rational(100, 239)
+-                else -> ratio
+-            }
+-            try {
+-                pipRequested = true
+-                enterPictureInPictureMode(
+-                    PictureInPictureParams.Builder().setAspectRatio(clamped).build()
+-                )
+-            } catch (_: Exception) { pipRequested = false }
+-        }
+-    }
+-
+-    override fun onUserLeaveHint() {
+-        super.onUserLeaveHint()
+-        if (store.state.value.autoPip && _screen.value == "player" &&
+-            _playing.value?.isVideo == true && !_pipMode.value && !store.state.value.audioOnlyMode) {
+-            enterPip()
+-        }
+-    }
+-
+-    override fun onPictureInPictureModeChanged(
+-        isInPictureInPictureMode: Boolean,
+-        newConfig: android.content.res.Configuration
+-    ) {
+-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+-        pipRequested = false
+-        _pipMode.value = isInPictureInPictureMode
+-        // PiP 小窗必须持续有画面：禁止后台 :no-video 挂起，已挂起的立即恢复
+-        engine?.setPipActive(isInPictureInPictureMode)
+-        if (isInPictureInPictureMode) {
+-            requestedOrientation =
+-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+-        } else {
+-            engine?.onHostResumed()
+-            if (fullscreen) applyFullscreen(true)
+-        }
+-        window.decorView.postDelayed({
+-            if (!isFinishing && !isDestroyed) {
+-                engine?.reassertVideo()
+-                engine?.applyMirror()
+-            }
+-        }, 180)
+-    }
+-
+-    // ---------- 后台省电 ----------
+-    /**
+-     * 尽量早地切到后台纯音频：SAF 文件选择器一启动就会让 SurfaceView 的 surface 失效，
+-     * 若等到 onStop 才停视频解码，中间会有约 0.5s 的 vout 创建重试抖动。
+-     * 正在请求画中画时跳过（小窗必须保留画面）。
+-     */
+-    override fun onPause() {
+-        super.onPause()
+-        val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+-                isInPictureInPictureMode) || _pipMode.value || pipRequested
+-        if (!inPip && _screen.value == "player") {
+-            engine?.setBackgroundSuspended(true)
+-        }
+-    }
+-
+-    override fun onStop() {
+-        super.onStop()
+-        // Activity 退到后台（含系统文件选择器）会销毁 SurfaceView 的 surface。
+-        // 必须切到 :no-video 重开，否则 VLC 会每帧重试创建 vout → 黑屏 / 卡顿 / 发热。
+-        // 只有系统确认仍处于画中画（小窗仍可见、画面必须继续）时才跳过。
+-        val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+-                isInPictureInPictureMode) || _pipMode.value || pipRequested
+-        if (!inPip && _screen.value == "player") {
+-            engine?.setBackgroundSuspended(true)
+-            if (!store.state.value.backgroundAudioOnly) engine?.pause()
+-        }
+-    }
+-
+-    override fun onStart() {
+-        super.onStart()
+-        // 延迟到 surface 重建后再恢复画面与字幕，避免在无效 surface 上创建 vout。
+-        engine?.onHostResumed()
+-    }
+-
+-    // ---------- 全屏 / 亮度 ----------
+-    /** 点击全屏按钮立即生效：隐藏系统栏 + 铺满刘海区 + 切横屏；再点恢复。
+-     *  兼容 edge-to-edge、刘海屏、下拉状态栏后回焦、转屏、画中画。 */
+-    private fun toggleFullscreen() { applyFullscreen(!fullscreen) }
+-
+-    private fun applyFullscreen(on: Boolean) {
+-        fullscreen = on
+-        val c = WindowCompat.getInsetsController(window, window.decorView)
+-        if (on) {
+-            WindowCompat.setDecorFitsSystemWindows(window, false)
+-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+-            c.hide(WindowInsetsCompat.Type.systemBars())
+-            c.systemBarsBehavior =
+-                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+-                val lp = window.attributes
+-                lp.layoutInDisplayCutoutMode =
+-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+-                window.attributes = lp
+-            }
+-            requestedOrientation =
+-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+-        } else {
+-            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+-            c.show(WindowInsetsCompat.Type.systemBars())
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+-                val lp = window.attributes
+-                lp.layoutInDisplayCutoutMode =
+-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+-                window.attributes = lp
+-            }
+-            requestedOrientation =
+-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+-        }
+-        window.decorView.requestLayout()
+-    }
+-
+-    override fun onWindowFocusChanged(hasFocus: Boolean) {
+-        super.onWindowFocusChanged(hasFocus)
+-        // 下拉状态栏 / 切出再回后系统栏会重新出现，全屏态下重新隐藏
+-        if (hasFocus && fullscreen && !_pipMode.value) {
+-            window.decorView.post {
+-                WindowCompat.getInsetsController(window, window.decorView)
+-                    .hide(WindowInsetsCompat.Type.systemBars())
+-            }
+-        }
+-    }
+-
+-    private fun setBrightness(v: Float) {
+-        val lp = window.attributes
+-        lp.screenBrightness = if (v < 0) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else v
+-        window.attributes = lp
+-    }
+-
+-    override fun onResume() {
+-        super.onResume()
+-        if (::vm.isInitialized && vm.all.value.isEmpty()) vm.refreshPermission()
+-    }
+-
+-    override fun onDestroy() {
+-        try { unregisterReceiver(notifyReceiver) } catch (_: Throwable) {}
+-        engine?.release()
+-        engine = null
+-        super.onDestroy()
+-    }
+-}
++package com.duplayer.app
++
++import android.app.PictureInPictureParams
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.net.Uri
++import android.os.Build
++import android.os.Bundle
++import android.provider.OpenableColumns
++import android.util.Rational
++import android.view.WindowManager
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.setContent
++import androidx.activity.enableEdgeToEdge
++import androidx.compose.foundation.background
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.rememberLazyListState
++import androidx.compose.foundation.lazy.grid.rememberLazyGridState
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import com.duplayer.app.data.MediaItem
++import com.duplayer.app.data.MediaRepository
++import com.duplayer.app.data.MediaType
++import com.duplayer.app.data.PlayOptions
++import com.duplayer.app.data.SettingsStore
++import com.duplayer.app.player.MediaNotification
++import com.duplayer.app.player.VlcEngine
++import com.duplayer.app.ui.DuPlayerTheme
++import com.duplayer.app.ui.HomeScreen
++import com.duplayer.app.ui.PlayerScreen
++import com.duplayer.app.ui.SettingsScreen
++import com.duplayer.app.ui.SplashScreen
++import com.duplayer.app.ui.glass.GlassCapabilities
++import com.duplayer.app.ui.glass.GlassMonitor
++import com.duplayer.app.ui.ValentineScreen
++import com.duplayer.app.ui.DisclaimerScreen
++import com.duplayer.app.viewmodel.PlayerViewModel
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.withContext
++
++class MainActivity : ComponentActivity() {
++
++    private lateinit var store: SettingsStore
++    private lateinit var vm: PlayerViewModel
++    private var engine: VlcEngine? = null
++
++    private val _screen = MutableStateFlow("home")     // home | player | settings
++    private val screenFlow: StateFlow<String> = _screen
++    private val _playing = MutableStateFlow<MediaItem?>(null)
++    private val _queue = MutableStateFlow<List<MediaItem>>(emptyList())
++    private val _pipMode = MutableStateFlow(false)
++    private val _playOptions = MutableStateFlow(PlayOptions())
++    private val _playToken = MutableStateFlow(0)
++    private var settingsFrom = "home"
++    private var fullscreen = false
++    private var pipRequested = false
++    private var afterDisclaimer = "home"
++
++    /** 状态栏按钮：播放暂停 / 上一首 / 下一首 */
++    private val notifyReceiver = object : BroadcastReceiver() {
++        override fun onReceive(context: Context, intent: Intent) {
++            when (intent.action) {
++                MediaNotification.ACTION_PLAY -> if (engine?.state?.value?.playing == true)
++                    engine?.pause() else engine?.resume()
++                MediaNotification.ACTION_PREV -> go(-1, true)
++                MediaNotification.ACTION_NEXT -> go(1, true)
++            }
++        }
++    }
++
++    /**
++     * v3.5 开屏期间的返回键闸门。
++     *
++     * 开屏时主内容（含 Compose 的 BackHandler）还没进组合，Activity 上没有任何 back 回调，
++     * 系统会把任务切到后台（实测 `input keyevent 4` → moveTaskToBack）。
++     * 这里在 setContent 之前挂一个始终吞掉返回键的 callback：
++     * 开屏期间不跳过、不退出、不切后台；开屏结束后只 `isEnabled = false`
++     * （不 remove，避免与 Compose BackHandler 的回调顺序打架）。
++     */
++    private val splashBackGuard = object : androidx.activity.OnBackPressedCallback(true) {
++        override fun handleOnBackPressed() {
++            // 开屏期间吞掉返回键：无点击跳过，也不允许切后台
++        }
++    }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        enableEdgeToEdge()
++        GlassCapabilities.compute(applicationContext)
++        GlassMonitor.install(application)
++
++        store = SettingsStore(applicationContext)
++        vm = PlayerViewModel(application, store)
++        engine = VlcEngine(this, store.state.value)
++        WindowCompat.setDecorFitsSystemWindows(window, false)
++
++        // Android 13+ 必须运行时申请通知权限，否则下拉状态栏看不到播放通知。
++        // 首次启动时先显示免责声明，同意后再申请，避免两个弹窗叠加。
++        if (store.isDisclaimerAccepted()) askNotificationPermission()
++        // 显式注册（RECEIVER_NOT_EXPORTED）：targetSdk 34 下不带 flags 会抛异常被吞，
++        // 导致通知栏播放/暂停/上一首/下一首全部失效
++        try {
++            androidx.core.content.ContextCompat.registerReceiver(
++                this, notifyReceiver,
++                IntentFilter().apply {
++                    addAction(MediaNotification.ACTION_PLAY)
++                    addAction(MediaNotification.ACTION_PREV)
++                    addAction(MediaNotification.ACTION_NEXT)
++                },
++                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
++            )
++        } catch (_: Throwable) {}
++
++        val external = itemFromIntent(intent)
++        if (external != null) {
++            _playing.value = external
++            _queue.value = listOf(external)
++            afterDisclaimer = "player"
++        }
++        // 首次使用必须先阅读并同意免责声明；同意后写入标记，之后永不再弹
++        if (!store.isDisclaimerAccepted()) _screen.value = "disclaimer"
++        else if (external != null) _screen.value = "player"
++
++        engine?.onEndReached = { runOnUiThread { handleEnd() } }
++
++        // v3.5：必须在 setContent 之前注册，才能覆盖「开屏那一帧的返回键」
++        onBackPressedDispatcher.addCallback(this, splashBackGuard)
++
++        setContent {
++            val settings by store.state.collectAsState()
++            DuPlayerTheme(
++                skinId = settings.skinId,
++                language = settings.language,
++                customSkinPath = settings.customSkinPath
++            ) {
++                // v3.5 开屏：先展示 2 秒开屏 HTML，再进入原有流程（状态机/免责/外部播放均不改）
++                var splashDone by rememberSaveable { mutableStateOf(false) }
++                // 首页提前组合（被开屏完全遮住）：让首页的缩略图解码与开屏重叠，
++                // 开屏一消失首页就已经画好 —— 既消掉「开屏 WebView 销毁 → 首页首帧」之间的未绘制帧
++                // （实测偶发整屏纯黑一帧），又让「首页可见」提前约 0.2~0.3s。
++                var mainReady by rememberSaveable { mutableStateOf(splashDone) }
++                // 开屏闸门与开屏状态严格同步：进程重建后 splashDone 恢复为 true 时，
++                // guard 也必须立刻关闭，否则主界面返回键会失效。
++                androidx.compose.runtime.SideEffect {
++                    splashBackGuard.isEnabled = !splashDone
++                }
++                androidx.compose.foundation.layout.Box(
++                    modifier = Modifier.fillMaxSize().background(Color(0xFF03050B))
++                ) {
++                if (mainReady || splashDone) {
++                    val screen by screenFlow.collectAsState()
++                    val item by _playing.collectAsState()
++                    val queue by _queue.collectAsState()
++                    val pipMode by _pipMode.collectAsState()
++                    val playOptions by _playOptions.collectAsState()
++                    val playToken by _playToken.collectAsState()
++                    val all by vm.all.collectAsState()
++
++                    // 媒体库滚动位置：跨播放页 / 设置页切换保持，不回到列表顶部
++                    val libraryListState = rememberLazyListState()
++                    val libraryGridState = rememberLazyGridState()
++
++                    // 下拉状态栏媒体控制：实时更新封面/标题/进度/上下首
++                    // v3.4：旧实现每 1000ms 在主线程调 getThumbnail/getAlbumArt ——
++                    // MKV/AVI/4K 会走 MediaMetadataRetriever 每秒解码一整帧 4K，再跨 Binder
++                    // 塞进 MediaSession 与通知，是第二大热源。改为「每个条目只解码一次
++                    // + IO 线程 + 512px + 2s/4s 刷新」。
++                    val npItem by _playing.collectAsState()
++                    LaunchedEffect(npItem?.id, npItem?.type, screen) {
++                        var artId: Long = Long.MIN_VALUE
++                        var art: android.graphics.Bitmap? = null
++                        while (true) {
++                            val cur = npItem
++                            val e = engine
++                            // v3.5：离开播放页后音频仍在播，通知栏必须继续更新（否则会被 hide 掉）
++                            val keepNotify = screen == "player" || (cur != null && !cur.isVideo)
++                            if (keepNotify && cur != null && e != null) {
++                                if (artId != cur.id) {
++                                    artId = cur.id
++                                    // 缓存命中后这里是一次内存查表；未命中才真正解码，且只在 IO 线程
++                                    art = withContext(Dispatchers.IO) {
++                                        runCatching {
++                                            MediaRepository.getNotificationArt(this@MainActivity, cur)
++                                                ?: store.getCover(cur.id)
++                                        }.getOrNull()
++                                    }
++                                }
++                                val st = e.state.value
++                                MediaNotification.update(
++                                    this@MainActivity, cur.name,
++                                    if (cur.isVideo) "视频 · ${cur.ext}" else "音频 · ${cur.ext}",
++                                    st.playing, e.getTime(),
++                                    e.getLength().let { if (it > 0) it else cur.duration },
++                                    art, hasPrev = true, hasNext = true
++                                )
++                            } else {
++                                MediaNotification.hide(this@MainActivity)
++                                artId = Long.MIN_VALUE
++                                art = null
++                            }
++                            delay(if (engine?.state?.value?.playing == true) 2000L else 4000L)
++                        }
++                    }
++
++                    LaunchedEffect(settings.keepScreenOn) {
++                        if (settings.keepScreenOn)
++                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++                        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++                    }
++
++                    // 系统返回键：播放页 → 媒体库；设置页 → 来源页
++                    BackHandler(enabled = screen != "home") {
++                        when (screen) {
++                            "player" -> leavePlayer()
++                            "settings" -> _screen.value = settingsFrom
++                            "valentine" -> _screen.value = "home"
++                            "disclaimer" -> Unit   // 首次必须确认，不允许返回键跳过
++                        }
++                    }
++
++                    when (screen) {
++                        "home" -> HomeScreen(
++                            vm = vm,
++                            listState = libraryListState,
++                            gridState = libraryGridState,
++                            onPlay = { picked, list, options ->
++                                _queue.value = list
++                                _playOptions.value = options
++                                _playToken.value++
++                                vm.setCurrent(picked)
++                                _playing.value = picked
++                                _screen.value = "player"
++                            },
++                            onSettings = {
++                                settingsFrom = "home"
++                                _screen.value = "settings"
++                            }
++                        )
++                        "settings" -> SettingsScreen(
++                            store = store,
++                            engine = engine!!,
++                            libraryCount = all.size,
++                            onBack = { _screen.value = settingsFrom },
++                            onRescan = { vm.scan() },
++                            onValentine = { _screen.value = "valentine" }
++                        )
++                        "valentine" -> ValentineScreen(onBack = { _screen.value = "home" })
++                        "disclaimer" -> DisclaimerScreen(onAgree = {
++                            store.acceptDisclaimer()
++                            askNotificationPermission()
++                            _screen.value = afterDisclaimer
++                        })
++                        "player" -> if (item != null) {
++                            val idx = queue.indexOfFirst { it.id == item!!.id && it.type == item!!.type }
++                            PlayerScreen(
++                                item = item!!,
++                                engine = engine!!,
++                                store = store,
++                                queue = queue,
++                                playOptions = playOptions,
++                                playToken = playToken,
++                                hasPrev = idx > 0,
++                                hasNext = idx >= 0 && idx < queue.size - 1,
++                                pipMode = pipMode,
++                                onPrev = { go(-1) },
++                                onNext = { go(1) },
++                                onBack = { leavePlayer() },
++                                onSelectItem = { picked ->
++                                    saveCurrentPosition()
++                                    _playOptions.value = PlayOptions()
++                                    _playToken.value++
++                                    vm.setCurrent(picked)
++                                    _playing.value = picked
++                                },
++                                onPip = { enterPip() },
++                                onToggleFullscreen = { toggleFullscreen() },
++                                onBrightness = { v -> setBrightness(v) },
++                                onSettings = {
++                                    settingsFrom = "player"
++                                    _screen.value = "settings"
++                                },
++                                onSubtitleImported = { path -> vm.attachSubtitle(path) }
++                            )
++                        }
++                    }
++                }
++                // 开屏画在首页之上（后画的在上面）：只在开屏结束前存在，结束即移出组合，
++                // 此时下面的首页已经完成首帧绘制，切换无未绘制帧。
++                if (!splashDone) {
++                    SplashScreen(
++                        onFinish = { splashDone = true },
++                        onPrepare = { mainReady = true }
++                    )
++                }
++                }
++            }
++        }
++    }
++
++    override fun onNewIntent(intent: Intent) {
++        super.onNewIntent(intent)
++        // v3.5：点通知栏回到正在播放的音频（离开播放页后音频仍在后台播放）
++        if (intent.getBooleanExtra(MediaNotification.EXTRA_OPEN_PLAYER, false)) {
++            if (_playing.value != null) _screen.value = "player"
++            return
++        }
++        val item = itemFromIntent(intent) ?: return
++        _playOptions.value = PlayOptions()
++        _playToken.value++
++        _playing.value = item
++        _queue.value = listOf(item)
++        _screen.value = "player"
++    }
++
++    /** Android 13+ 通知权限申请（只弹一次，系统自动记忆） */
++    private fun askNotificationPermission() {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
++            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
++            android.content.pm.PackageManager.PERMISSION_GRANTED) {
++            try {
++                requestPermissions(
++                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100
++                )
++            } catch (_: Throwable) {}
++        }
++    }
++
++    private fun itemFromIntent(intent: Intent?): MediaItem? {
++        val uri = intent?.data ?: return null
++        if (intent.action != Intent.ACTION_VIEW) return null
++        val name = try {
++            contentResolver.query(uri, null, null, null, null)?.use { c ->
++                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
++                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
++            }
++        } catch (_: Exception) { null } ?: uri.lastPathSegment ?: "外部媒体"
++        val size = try {
++            contentResolver.query(uri, null, null, null, null)?.use { c ->
++                val i = c.getColumnIndex(OpenableColumns.SIZE)
++                if (i >= 0 && c.moveToFirst()) c.getLong(i) else 0L
++            }
++        } catch (_: Exception) { 0L } ?: 0L
++        val mime = try { contentResolver.getType(uri) ?: "" } catch (_: Exception) { "" }
++        val video = mime.startsWith("video") || MediaRepository.isVideoName(name)
++        return MediaItem(
++            id = -System.currentTimeMillis(),
++            uri = uri.toString(),
++            name = name,
++            type = if (video) MediaType.VIDEO else MediaType.AUDIO,
++            duration = 0L,
++            size = size,
++            bucket = "外部打开",
++            mime = mime,
++            dateAdded = System.currentTimeMillis() / 1000,
++            path = if (uri.scheme == "file") uri.path ?: "" else ""
++        )
++    }
++
++    /**
++     * force = 来自状态栏通知：忽略单曲循环/随机，必须切歌；
++     * 且 Activity 可能处于后台（Compose 不重组），延迟校验后直接驱动引擎，
++     * 避免「点了上一首/下一首没反应」。
++     */
++    private fun go(delta: Int, force: Boolean = false) {
++        val list = _queue.value
++        val cur = _playing.value ?: return
++        val s = store.state.value
++        val i = list.indexOfFirst { it.id == cur.id && it.type == cur.type }
++        val next = when {
++            s.shuffle && !force && list.size > 1 -> list.filter { it.id != cur.id }.randomOrNull()
++            delta > 0 -> list.getOrNull(i + 1)
++                ?: if (force || s.repeatMode == 0) list.firstOrNull() else null
++            delta < 0 -> list.getOrNull(i - 1)
++                ?: if (force || s.repeatMode == 0) list.lastOrNull() else null
++            else -> null
++        }
++        if (next != null) {
++            saveCurrentPosition()
++            _playOptions.value = PlayOptions()
++            _playToken.value++
++            vm.setCurrent(next)
++            _playing.value = next
++            if (force) {
++                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
++                    // 前台时 Compose 已重组并 play，避免重复重开；后台时补一次
++                    if (engine?.currentItemKey() != "${next.id}_${next.type}") {
++                        val r = if (store.state.value.resumePlayback) store.getPosition(next.id) else 0L
++                        engine?.play(next, if (r > 3000) r else 0L)
++                    }
++                }, 500)
++            }
++        }
++    }
++
++    private fun handleEnd() {
++        val s = store.state.value
++        val cur = _playing.value ?: return
++        if (s.repeatMode == 1) { engine?.play(cur); return }
++        if (!s.autoNext) return
++        val list = _queue.value
++        if (list.isEmpty()) return
++        val start = list.indexOfFirst { it.id == cur.id && it.type == cur.type }
++        var idx = start
++        var target: MediaItem? = null
++        for (n in 1..minOf(12, list.size + 1)) {
++            idx = if (idx + 1 >= list.size) {
++                if (s.repeatMode == 0) 0 else -1
++            } else idx + 1
++            if (idx < 0) break
++            val m = list[idx]
++            if (m.duration !in 1L..1500L) { target = m; break }
++        }
++        if (target != null) {
++            saveCurrentPosition()
++            _playOptions.value = PlayOptions()
++            _playToken.value++
++            vm.setCurrent(target)
++            _playing.value = target
++            // v3.5：音频在媒体库后台播放时 PlayerScreen 不在组合里，必须直接驱动引擎切下一首
++            if (_screen.value != "player") {
++                val r = if (s.resumePlayback) store.getPosition(target.id) else 0L
++                engine?.play(target, if (r > 3000) r else 0L)
++            }
++        }
++    }
++
++    /** 在 stop / 切歌前保存进度，保证再次点击同一文件从上次位置继续 */
++    private fun saveCurrentPosition() {
++        val cur = _playing.value ?: return
++        if (!store.state.value.resumePlayback) return
++        val e = engine ?: return
++        val t = try { e.getTime() } catch (_: Throwable) { 0L }
++        val len = try { e.getLength() } catch (_: Throwable) { 0L }
++        // len=0（VLC 尚未报出长度）时不能用 t >= -3000 判定片尾，否则会误清除合法进度
++        if (t > 3000 && (len <= 0 || t < len - 3000)) store.setPosition(cur.id, t)
++        else if (len > 0 && t >= len - 3000) store.clearPosition(cur.id)
++    }
++
++    private fun leavePlayer() {
++        // v3.5：音频播放中按返回，只退出播放页，不打断播放（通知栏保留，可点通知回到播放页）。
++        // 视频 / 已暂停 / 已播完 仍按原逻辑停止并清理。
++        val cur = _playing.value
++        val keepAudio = cur != null && !cur.isVideo &&
++            engine?.state?.value?.playing == true
++        if (keepAudio) {
++            _screen.value = "home"
++            setBrightness(-1f)
++            if (fullscreen) toggleFullscreen()
++            return
++        }
++        saveCurrentPosition()
++        engine?.setBackgroundSuspended(false)
++        engine?.stop()
++        _playing.value = null
++        _screen.value = "home"
++        setBrightness(-1f)
++        if (fullscreen) toggleFullscreen()
++    }
++
++    // ---------- 画中画 ----------
++    private fun enterPip() {
++        val item = _playing.value ?: return
++        if (!item.isVideo) return
++        if (store.state.value.audioOnlyMode) return   // 纯音频模式不进 PiP
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            val ratio = if (item.width > 0 && item.height > 0)
++                Rational(item.width, item.height) else Rational(16, 9)
++            val clamped = when {
++                ratio.toFloat() > 2.39f -> Rational(239, 100)
++                ratio.toFloat() < 0.42f -> Rational(100, 239)
++                else -> ratio
++            }
++            try {
++                pipRequested = true
++                enterPictureInPictureMode(
++                    PictureInPictureParams.Builder().setAspectRatio(clamped).build()
++                )
++            } catch (_: Exception) { pipRequested = false }
++        }
++    }
++
++    override fun onUserLeaveHint() {
++        super.onUserLeaveHint()
++        if (store.state.value.autoPip && _screen.value == "player" &&
++            _playing.value?.isVideo == true && !_pipMode.value && !store.state.value.audioOnlyMode) {
++            enterPip()
++        }
++    }
++
++    override fun onPictureInPictureModeChanged(
++        isInPictureInPictureMode: Boolean,
++        newConfig: android.content.res.Configuration
++    ) {
++        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
++        pipRequested = false
++        _pipMode.value = isInPictureInPictureMode
++        // PiP 小窗必须持续有画面：禁止后台 :no-video 挂起，已挂起的立即恢复
++        engine?.setPipActive(isInPictureInPictureMode)
++        if (isInPictureInPictureMode) {
++            requestedOrientation =
++                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++        } else {
++            engine?.onHostResumed()
++            if (fullscreen) applyFullscreen(true)
++        }
++        window.decorView.postDelayed({
++            if (!isFinishing && !isDestroyed) {
++                engine?.reassertVideo()
++                engine?.applyMirror()
++            }
++        }, 180)
++    }
++
++    // ---------- 后台省电 ----------
++    /**
++     * 尽量早地切到后台纯音频：SAF 文件选择器一启动就会让 SurfaceView 的 surface 失效，
++     * 若等到 onStop 才停视频解码，中间会有约 0.5s 的 vout 创建重试抖动。
++     * 正在请求画中画时跳过（小窗必须保留画面）。
++     */
++    override fun onPause() {
++        super.onPause()
++        val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
++                isInPictureInPictureMode) || _pipMode.value || pipRequested
++        if (!inPip && _screen.value == "player") {
++            engine?.setBackgroundSuspended(true)
++        }
++    }
++
++    override fun onStop() {
++        super.onStop()
++        // Activity 退到后台（含系统文件选择器）会销毁 SurfaceView 的 surface。
++        // 必须切到 :no-video 重开，否则 VLC 会每帧重试创建 vout → 黑屏 / 卡顿 / 发热。
++        // 只有系统确认仍处于画中画（小窗仍可见、画面必须继续）时才跳过。
++        val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
++                isInPictureInPictureMode) || _pipMode.value || pipRequested
++        if (!inPip && _screen.value == "player") {
++            engine?.setBackgroundSuspended(true)
++            if (!store.state.value.backgroundAudioOnly) engine?.pause()
++        }
++    }
++
++    override fun onStart() {
++        super.onStart()
++        // 延迟到 surface 重建后再恢复画面与字幕，避免在无效 surface 上创建 vout。
++        engine?.onHostResumed()
++    }
++
++    // ---------- 全屏 / 亮度 ----------
++    /** 点击全屏按钮立即生效：隐藏系统栏 + 铺满刘海区 + 切横屏；再点恢复。
++     *  兼容 edge-to-edge、刘海屏、下拉状态栏后回焦、转屏、画中画。 */
++    private fun toggleFullscreen() { applyFullscreen(!fullscreen) }
++
++    private fun applyFullscreen(on: Boolean) {
++        fullscreen = on
++        val c = WindowCompat.getInsetsController(window, window.decorView)
++        if (on) {
++            WindowCompat.setDecorFitsSystemWindows(window, false)
++            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
++            c.hide(WindowInsetsCompat.Type.systemBars())
++            c.systemBarsBehavior =
++                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                val lp = window.attributes
++                lp.layoutInDisplayCutoutMode =
++                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
++                window.attributes = lp
++            }
++            requestedOrientation =
++                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
++        } else {
++            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
++            c.show(WindowInsetsCompat.Type.systemBars())
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                val lp = window.attributes
++                lp.layoutInDisplayCutoutMode =
++                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
++                window.attributes = lp
++            }
++            requestedOrientation =
++                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++        }
++        window.decorView.requestLayout()
++    }
++
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        // 下拉状态栏 / 切出再回后系统栏会重新出现，全屏态下重新隐藏
++        if (hasFocus && fullscreen && !_pipMode.value) {
++            window.decorView.post {
++                WindowCompat.getInsetsController(window, window.decorView)
++                    .hide(WindowInsetsCompat.Type.systemBars())
++            }
++        }
++    }
++
++    private fun setBrightness(v: Float) {
++        val lp = window.attributes
++        lp.screenBrightness = if (v < 0) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else v
++        window.attributes = lp
++    }
++
++    override fun onResume() {
++        super.onResume()
++        if (::vm.isInitialized && vm.all.value.isEmpty()) vm.refreshPermission()
++    }
++
++    override fun onDestroy() {
++        try { unregisterReceiver(notifyReceiver) } catch (_: Throwable) {}
++        engine?.release()
++        engine = null
++        super.onDestroy()
++    }
++}
+--- a/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/MediaNotification.kt	2026-11-23 21:35:22.751879600 +0800
++++ b/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/MediaNotification.kt	2026-11-24 23:07:43.152300100 +0800
+@@ -25,6 +25,8 @@
+     const val ACTION_PLAY = "com.duplayer.app.NOTIFY_PLAY"
+     const val ACTION_PREV = "com.duplayer.app.NOTIFY_PREV"
+     const val ACTION_NEXT = "com.duplayer.app.NOTIFY_NEXT"
++    /** 点通知正文回到播放页（音频离开播放页后仍在播时使用） */
++    const val EXTRA_OPEN_PLAYER = "com.duplayer.app.EXTRA_OPEN_PLAYER"
+ 
+     private var session: MediaSessionCompat? = null
+     private var lastTitle = ""
+@@ -96,7 +98,10 @@
+         }
+ 
+         val open = PendingIntent.getActivity(ctx, 0,
+-            Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
++            Intent(ctx, MainActivity::class.java).apply {
++                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
++                putExtra(EXTRA_OPEN_PLAYER, true)
++            },
+             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+         fun pi(action: String, req: Int) = PendingIntent.getBroadcast(ctx, req,
+             Intent(action).setPackage(ctx.packageName),
+--- a/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/VlcEngine.kt	2026-11-23 21:35:22.752878600 +0800
++++ b/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/VlcEngine.kt	2026-11-24 23:07:43.227877100 +0800
+@@ -3,6 +3,7 @@
+ import android.content.Context
+ import android.content.res.AssetFileDescriptor
+ import android.net.Uri
++import android.os.SystemClock
+ import android.view.SurfaceView
+ import android.view.TextureView
+ import android.view.View
+@@ -34,6 +35,9 @@
+  *    彻底避免播放中调用 native addSlave。
+  * 4) 画中画：保存 VLCVideoLayout 引用并让 attach 幂等，PiP 进出不再重建 Surface。
+  * 5) 纯音频模式 / 镜像 / 自定义 10 段 EQ 均保留原有实现。
++ *
++ * v3.5：彻底修复「音频 → 视频」概率性黑屏，视频输出统一走 [startVideoOutput] +
++ * [ensureVideoOut] 一套机制（详见这两个函数的注释）。
+  */
+ class VlcEngine(private val context: Context, private var settings: PlayerSettings) {
+ 
+@@ -81,9 +85,22 @@
+     private var pipActive = false
+     // 待补偿的起始位置：MP3 等无索引音频的 :start-time 在 demux 阶段会失效
+     private var pendingSeekMs = 0L
+-
++    // 播放序号：延迟执行的任务（等 surface / 等 Stopped / 出画面校验）在期间又切了条目时直接作废
++    private var playSeq = 0
++    // 视频输出（vout）自愈：同一播放序号内最多重建一次，避免无限循环
++    private var voutRepairCount = 0
++    // 等 surface 真正就绪的轮询任务（事件驱动，非固定延时）
++    private var surfaceWaitRunnable: Runnable? = null
++    private var surfaceWaitGen = 0
+     init { build() }
+ 
++    companion object {
++        /** 等渲染 surface 真正就绪的最长时间：正常 1~3 帧（<50ms），这里只做极端兜底 */
++        private const val SURFACE_WAIT_MS = 1500L
++        /** attach 后等一拍再决定是否「保留进度重开」：让同一帧里的 play() 先接手 */
++        private const val ATTACH_RESUME_GUARD_MS = 200L
++    }
++
+     private fun build() {
+         // 冷启动时必须同步持久化设置：否则 mirror / audioOnly 只在用户当场改动后才生效
+         mirror = settings.mirrorFlip
+@@ -149,6 +166,9 @@
+                             _state.value = _state.value.copy(length = event.lengthChanged)
+                     }
+                     MediaPlayer.Event.TimeChanged -> Unit
++                    // Event.Vout 只代表「vout 建起来了」，与「画面真的在显示」无关
++                    // （黑屏时它照样触发），因此这里不做任何判定，改用 ensureVideoOut 校验。
++                    MediaPlayer.Event.Vout -> Unit
+                     // 进度由 PlayerScreen 轮询 engine.getTime() + 通知栏直接读 player.time。
+                     // 绝不把 VLC 4Hz 的 time 写进 State：PlayerScreen 在顶层 collectAsState()
+                     // 整个 State，写 time 会让整棵播放页（玻璃材质/Slider/AnimatedVisibility）
+@@ -200,14 +220,17 @@
+             // 纯音频模式开关：只切换视频轨，不重开媒体，保证流畅
+             applyVideoState()
+         }
+-        // 切换渲染层（SurfaceView <-> TextureView）：保留进度、重绑定 views 后重开一次
+-        if (wasMirror != mirror) reopen(atMs = safeTime(), rebindSurface = true)
++        // 渲染层切换（SurfaceView <-> TextureView）由 UI 侧 key(mirror) 重建 VLCVideoLayout 完成，
++        // 引擎只在 attach() 里按新渲染器重绑 + 保留进度重开。
++        // 这里若再 reopen 一次，会和 UI 的重建叠成「同一 layout 挂两种渲染器」，实测会卡死/黑屏。
++        if (wasMirror != mirror) applyMirror(mirror)
+     }
+ 
+     fun rebuild(s: PlayerSettings, layout: VLCVideoLayout? = null) {
+         settings = s
+         audioOnly = s.audioOnlyMode
+         mirror = s.mirrorFlip
++        cancelSurfaceWait()
+         try { player.stop() } catch (_: Throwable) {}
+         try { player.detachViews() } catch (_: Throwable) {}
+         releaseMedia()
+@@ -217,11 +240,42 @@
+         layout?.let { attach(it) }
+     }
+ 
+-    /** 幂等 attach：同一个 layout 不重复 detach/attach，杜绝 PiP 进出黑屏。
+-     *  第 3 个参数 = 启用字幕 Surface（外挂字幕必须靠它渲染）。 */
++    /**
++     * 绑定新的渲染 layout。
++     *
++     * v3.5 统一机制（[startVideoOutput] 的前置）：
++     * 1) 音频 → 视频：此时 VideoSurface 才刚创建，surface 一定还没就绪。这里先 attach 一次把
++     *    VLC 的子 View（surface_video / texture_video）真正 inflate 出来，真正的「绑定 + 开媒体」
++     *    交给 [startVideoOutput] 在 surface 有效之后完成；
++     * 2) 镜像开关 / 从设置页返回 / PiP 往返：Compose 会换一个全新的 VLCVideoLayout，
++     *    必须彻底断开旧 vout，并在新 surface 就绪后保留进度重开，否则画面停在旧 surface 上
++     *    （表现为卡死、下一个视频也黑）。
++     */
+     fun attach(layout: VLCVideoLayout) {
+         if (attached && attachedLayout === layout) return
++        val wasVideoActive = currentItem?.isVideo == true &&
++            (_state.value.playing || runCatching { player.isPlaying }.getOrDefault(false))
++        val wasPlaying = _state.value.playing
++        val at = safeTime()
+         bindViews(layout)
++        if (wasVideoActive && at > 0) {
++            // 等新 surface 就绪后重开（保留进度），统一走视频输出机制。
++            // 播放页重新进入组合时会紧接着调用 play()（LaunchedEffect 里 delay(100)），
++            // 那种情况下这里必须让位，否则会连开两次媒体，中间闪一下黑屏空窗。
++            val seq = ++playSeq
++            mainHandler.postDelayed({
++                if (seq != playSeq) return@postDelayed        // 已被 play()/reopen() 接手
++                startVideoOutput(
++                    seq, currentItem ?: return@postDelayed, at,
++                    rebind = true, pauseWhenReady = !wasPlaying
++                )
++            }, ATTACH_RESUME_GUARD_MS)
++        }
++    }
++
++    /** Compose 回收旧 layout 时调用：只解绑自己，避免误伤新 attach 的 layout */
++    fun detachIfCurrent(layout: VLCVideoLayout) {
++        if (attachedLayout === layout) detach()
+     }
+ 
+     /** 统一绑定：字幕 Surface 始终启用；镜像态改用 TextureView（普通 View，可翻转）。
+@@ -258,10 +312,55 @@
+         return null
+     }
+ 
+-    private fun surfaceValid(): Boolean {
+-        if (videoTextureView != null) return true
+-        val sv = videoSurfaceView ?: return true
+-        return try { sv.holder?.surface?.isValid == true } catch (_: Throwable) { true }
++    /**
++     * 渲染 surface 是否「真的可用」：libVLC 的 AWindow#setSurface 要求
++     * surface.isValid()（并且该 slot 的 native Surface 仍为空）才登记，
++     * 否则会把新 surface 静默吞掉 —— 这正是「进度在走、Event.Vout 已触发、画面全黑」的来源。
++     * 因此必须等到 isValid 且已有真实尺寸再 attach，让登记走确定路径。
++     */
++    private fun surfaceReady(): Boolean {
++        if (!attached) return false
++        val tv = videoTextureView
++        if (tv != null) {
++            return runCatching { tv.isAvailable && tv.width > 0 && tv.height > 0 }
++                .getOrDefault(false)
++        }
++        val sv = videoSurfaceView ?: return false
++        return runCatching {
++            val s = sv.holder?.surface
++            s != null && s.isValid && sv.width > 0 && sv.height > 0
++        }.getOrDefault(false)
++    }
++
++    /** 取消「等 surface」的轮询 */
++    private fun cancelSurfaceWait() {
++        surfaceWaitRunnable?.let { mainHandler.removeCallbacks(it) }
++        surfaceWaitRunnable = null
++        surfaceWaitGen++
++    }
++
++    /**
++     * 等视频渲染 surface 真正就绪后执行 [action]（事件驱动：每帧轮询真实状态，不是死等固定延时）。
++     * 最长等 [timeoutMs]；超时也照常执行，避免极端情况下卡住播放（后续 ensureVideoOut 兜底）。
++     */
++    private fun withReadySurface(timeoutMs: Long, action: () -> Unit) {
++        cancelSurfaceWait()
++        val gen = surfaceWaitGen
++        val deadline = SystemClock.elapsedRealtime() + timeoutMs
++        val poll = object : Runnable {
++            override fun run() {
++                if (gen != surfaceWaitGen) return
++                if (surfaceReady() || SystemClock.elapsedRealtime() >= deadline) {
++                    surfaceWaitRunnable = null
++                    surfaceWaitGen++
++                    action()
++                    return
++                }
++                mainHandler.postDelayed(this, 32L)
++            }
++        }
++        surfaceWaitRunnable = poll
++        mainHandler.post(poll)
+     }
+ 
+     /**
+@@ -293,6 +392,7 @@
+     }
+ 
+     fun detach() {
++        cancelSurfaceWait()
+         try { player.detachViews() } catch (_: Throwable) {}
+         attached = false
+         attachedLayout = null
+@@ -324,6 +424,7 @@
+         if (!on) return
+         val item = currentItem ?: return
+         if (!item.isVideo) return
++        cancelSurfaceWait()
+         val at = safeTime()
+         val wasPlaying = try { player.isPlaying } catch (_: Throwable) { true }
+         try { player.stop() } catch (_: Throwable) {}
+@@ -346,7 +447,7 @@
+ 
+     /**
+      * 防抖调度：回前台、导入字幕都走这里，只会执行一次
+-     * 「stop → detach → attach(启用字幕 Surface) → 保留进度重开」。
++     * 「等 surface 就绪 → 重绑 → 保留进度重开」（复用统一视频输出机制）。
+      * openMedia 会在媒体打开前把 extraSubtitle / 同名 SRT 挂成 slave，字幕轨一定可用。
+      */
+     private fun scheduleRestore(attempt: Int = 0) {
+@@ -354,9 +455,6 @@
+         val r = Runnable {
+             restoreRunnable = null
+             if (currentItem == null || attachedLayout == null) return@Runnable
+-            // 轮询等到新 surface 真正有效（最多 ~1.2s）再重开，
+-            // 否则 VLC 会在无效 surface 上反复创建 vout 失败并短暂黑屏。
+-            if (!surfaceValid() && attempt < 10) { scheduleRestore(attempt + 1); return@Runnable }
+             backgroundSuspended = false
+             videoDisabled = false
+             savedVideoTrack = -1
+@@ -472,12 +570,27 @@
+ 
+     fun play(item: MediaItem, startMs: Long = 0L, extraSub: String? = null) {
+         cancelRestore()
++        doPlay(item, startMs, extraSub)
++    }
++
++    /**
++     * 统一的播放入口。
++     *
++     * 视频必须走 [startVideoOutput]：只有等渲染 surface 真正可用之后再 attachViews + 打开媒体，
++     * 才能绕开 libVLC AWindow 那条「surface 还没建好就开始等待回调」的脆弱时序
++     * （音频 → 视频切换时它会把新 surface 静默吞掉，Event.Vout 照触发、进度照走、画面全黑，
++     *  而且会污染后续所有视频，只能重启 App 才恢复）。
++     */
++    private fun doPlay(item: MediaItem, startMs: Long, extraSub: String?) {
++        cancelSurfaceWait()
+         // 不要在后台循环重播时清掉挂起标志：回前台要靠它触发画面恢复
+         val sameItem = currentItem?.id == item.id && currentItem?.type == item.type
+         // 单文件循环 / 重新播放同一片时保留手动导入的字幕，避免字幕轨突然消失
+         val keptSub = extraSub ?: if (sameItem) extraSubtitle else null
++        val seq = ++playSeq
++        voutRepairCount = 0
++        // 立刻 stop 掉上一条（音频时用户点了视频要马上静音），后续打开交给 startVideoOutput
+         try { player.stop() } catch (_: Throwable) {}
+-        releaseMedia()
+         currentItem = item
+         currentStartMs = startMs
+         pendingSeekMs = if (startMs > 3000) startMs else 0L
+@@ -491,52 +604,147 @@
+             length = item.duration, time = startMs,
+             audioOnly = audioOnly, mirror = mirror
+         )
+-        try {
+-            val media = openMedia(item, soft = false)
+-            currentMedia = media
+-            player.media = media
+-            player.play()
+-        } catch (e: Throwable) {
+-            _state.value = _state.value.copy(
+-                opening = false, buffering = false, error = "打开失败：${e.message ?: "未知错误"}"
+-            )
++        if (item.isVideo && !audioOnly) {
++            startVideoOutput(seq, item, startMs, rebind = true)
++            return
++        }
++        // 音频 / 纯音频模式：不需要 surface，直接开媒体
++        runCatching { openAndPlay(item, startMs, soft = false) }
++            .onFailure { e ->
++                _state.value = _state.value.copy(
++                    opening = false, buffering = false,
++                    error = "打开失败：${e.message ?: "未知错误"}"
++                )
++            }
++    }
++
++    /**
++     * 视频输出的唯一启动路径（v3.5 统一机制）。
++     *
++     * 顺序：等 surface 真正就绪 → 重绑渲染 view（必须在 surface 有效之后，AWindow 才会登记）
++     *      → 打开媒体并 play → 出画面校验（[ensureVideoOut]）。
++     * 全部由真实状态驱动，没有任何「猜时间」的固定延时。
++     */
++    private fun startVideoOutput(
++        seq: Int,
++        item: MediaItem,
++        atMs: Long,
++        rebind: Boolean,
++        pauseWhenReady: Boolean = false
++    ) {
++        withReadySurface(SURFACE_WAIT_MS) {
++            if (seq != playSeq) return@withReadySurface
++            if (currentItem?.id != item.id || currentItem?.type != item.type) return@withReadySurface
++            val layout = attachedLayout
++            if (layout != null && (rebind || !attached)) {
++                try { player.stop() } catch (_: Throwable) {}
++                bindViews(layout)
++            }
++            currentStartMs = atMs
++            runCatching { openAndPlay(item, atMs, soft = softwareRetry || settings.forceSoftware) }
++                .onFailure { e ->
++                    _state.value = _state.value.copy(
++                        opening = false, buffering = false,
++                        error = "打开失败：${e.message ?: "未知错误"}"
++                    )
++                    return@withReadySurface
++                }
++            if (pauseWhenReady) runCatching { player.pause() }
++            ensureVideoOut(seq)
++        }
++    }
++
++    /** 打开媒体并开始播放（唯一实现，所有路径复用，避免各处再写一套） */
++    private fun openAndPlay(item: MediaItem, atMs: Long, soft: Boolean) {
++        currentStartMs = atMs
++        releaseMedia()
++        val media = openMedia(item, soft = soft)
++        currentMedia = media
++        player.media = media
++        player.play()
++    }
++
++    /**
++     * 出画面校验（v3.5 统一自愈机制）。
++     *
++     * libVLC 把「视频输出建起来了」(Event.Vout) 与实际「画面真的在显示」分开两件事：
++     * 黑屏时 Vout 事件照样触发、progress 照走、video output creation failed 还是 0。
++     * 唯一可信的判据是媒体统计里的 displayedPictures（vout 真正显示的帧数）。
++     * 起播 900ms 后开始采样：若「确实在播且已解出视频帧」但 displayedPictures 仍为 0，
++     * 说明画面没落到可见 surface 上，走一次 vout 重建；若还没解出帧（起播慢 / 文件不支持）
++     * 则最多再等 4×320ms，绝不误触发重建。
++     */
++    private fun ensureVideoOut(seq: Int) {
++        mainHandler.postDelayed({ checkVideoOut(seq, 0) }, 900L)
++    }
++
++    private fun checkVideoOut(seq: Int, attempt: Int) {
++        if (seq != playSeq) return
++        val item = currentItem ?: return
++        if (!item.isVideo || audioOnly || backgroundSuspended) return
++        val stats = runCatching { currentMedia?.stats }.getOrNull()
++        val shown = stats?.displayedPictures ?: -1
++        val decoded = stats?.decodedVideo ?: -1
++        if (shown > 0) return                       // 有画面，正常
++        val playing = _state.value.playing || runCatching { player.isPlaying }.getOrDefault(false)
++        if (attempt < 4 && (!playing || decoded <= 0)) {
++            // 还没起播、或还没解出任何视频帧：再等一会儿，别急着判定黑屏
++            mainHandler.postDelayed({ checkVideoOut(seq, attempt + 1) }, 320L)
++            return
++        }
++        // decodedVideo==0 说明解码器根本没出过帧（文件不支持 / 坏文件），这不是 vout 的问题，
++        // 重建视频输出也没用，直接放弃，避免无意义地重建 libVLC。
++        if (decoded <= 0) return
++        if (voutRepairCount >= 1) return            // 已自愈过一次，不再折腾
++        voutRepairCount++
++        repairVideoOutput(seq, item)
++    }
++
++    /**
++     * vout 自愈：整个视频输出（含 libVLC 实例）重建一次，再保留进度重开。
++     * 只在 [checkVideoOut] 判定「确实播放中但没有画面」时触发，正常播放永远不进入这里。
++     */
++    private fun repairVideoOutput(seq: Int, item: MediaItem) {
++        val at = safeTime().coerceAtLeast(currentStartMs)
++        val layout = attachedLayout
++        cancelSurfaceWait()
++        try { player.stop() } catch (_: Throwable) {}
++        try { player.detachViews() } catch (_: Throwable) {}
++        releaseMedia()
++        try { player.setEventListener(null) } catch (_: Throwable) {}
++        try { player.release(); libVLC.release() } catch (_: Throwable) {}
++        build()
++        _state.value = _state.value.copy(audioOnly = audioOnly, mirror = mirror)
++        if (layout == null) {
++            startVideoOutput(seq, item, at, rebind = true)
++            return
+         }
++        bindViews(layout)
++        startVideoOutput(seq, item, at, rebind = true)
+     }
+ 
+     /**
+-     * 保留当前进度重新打开（字幕/镜像/音频模式等选项变化时使用）。
+-     * rebindSurface=true 专供「从系统文件选择器导入字幕」：此时 Activity 曾退到后台，
+-     * SurfaceView 的 surface 已被销毁重建，旧 attach 绑定的 surface 失效会让 VLC 报
+-     * "video output creation failed" 并黑屏，必须先 stop 再重新 attach 绑定新 surface。
++     * 保留当前进度重新打开（字幕/镜像/音频模式/回前台等选项变化时使用）。
++     * 视频统一走 [startVideoOutput]（等 surface 就绪再重绑再开），
++     * 音频直接重开即可（不涉及 vout）。
+      */
+     fun reopen(atMs: Long = safeTime(), rebindSurface: Boolean = false) {
+         val item = currentItem ?: return
+         currentStartMs = atMs
+         pendingSeekMs = 0L
+-        if (rebindSurface) {
+-            try { player.stop() } catch (_: Throwable) {}
+-            val l = attachedLayout
+-            if (l != null) bindViews(l)
+-        }
+-        releaseMedia()
++        val seq = ++playSeq
+         _state.value = _state.value.copy(
+             error = null, buffering = true, opening = true, time = atMs,
+             audioOnly = audioOnly, mirror = mirror
+         )
+-        try {
+-            val media = openMedia(item, soft = softwareRetry || settings.forceSoftware)
+-            currentMedia = media
+-            player.media = media
+-            player.play()
+-            if (rebindSurface) {
+-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+-                    runCatching { player.updateVideoSurfaces() }
+-                    runCatching { reassertVideo() }
+-                }, 300)
+-            }
+-        } catch (e: Throwable) {
+-            _state.value = _state.value.copy(error = "重新打开失败：${e.message}")
+-        }
++        if (item.isVideo && !audioOnly) {
++            cancelSurfaceWait()
++            startVideoOutput(seq, item, atMs, rebind = true)
++            return
++        }
++        if (rebindSurface) { try { player.stop() } catch (_: Throwable) {} }
++        runCatching { openAndPlay(item, atMs, soft = softwareRetry || settings.forceSoftware) }
++            .onFailure { e -> _state.value = _state.value.copy(error = "重新打开失败：${e.message}") }
+     }
+ 
+     private fun handleError() {
+@@ -729,6 +937,7 @@
+ 
+     fun stop() {
+         cancelRestore()
++        cancelSurfaceWait()
+         backgroundSuspended = false
+         try { player.stop() } catch (_: Throwable) {}
+         releaseMedia()
+@@ -737,6 +946,7 @@
+ 
+     fun release() {
+         cancelRestore()
++        cancelSurfaceWait()
+         detach()
+         stop()
+         try { player.setEventListener(null) } catch (_: Throwable) {}
+--- a/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/PlayerScreen.kt	2026-11-23 21:35:22.761388300 +0800
++++ b/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/PlayerScreen.kt	2026-11-24 23:07:44.019850400 +0800
+@@ -480,13 +480,19 @@
+ /** VLC 视频渲染层：生命周期独立于所有控件，PiP 进出不重建 */
+ @Composable
+ private fun VideoSurface(engine: VlcEngine, mirror: Boolean = false) {
+-    AndroidView(
+-        factory = { c -> VLCVideoLayout(c).also { engine.attach(it) } },
+-        modifier = Modifier.fillMaxSize(),
+-        // 镜像态由 VlcEngine 切到 TextureView（普通 View，scaleX(-1) 必生效）；
+-        // 正常态仍是 SurfaceView。字幕 Surface 不随画面翻转。
+-        update = { engine.applyMirror(mirror) }
+-    )
++    // v3.5：镜像切换必须换一个全新的 VLCVideoLayout —— SurfaceView 与 TextureView 是两种
++    // 渲染器，在同一个 layout 上重挂会让 vout 停在旧 surface（表现为卡死/黑屏，且下一个视频也黑）。
++    // key(mirror) 让 Compose 销毁旧 layout、创建新 layout，引擎在 attach() 里按新渲染器重绑并重开。
++    key(mirror) {
++        AndroidView(
++            factory = { c -> VLCVideoLayout(c).also { engine.attach(it) } },
++            modifier = Modifier.fillMaxSize(),
++            // 镜像态由 VlcEngine 切到 TextureView（普通 View，scaleX(-1) 必生效）；
++            // 正常态仍是 SurfaceView。字幕 Surface 不随画面翻转。
++            update = { engine.applyMirror(mirror) },
++            onRelease = { engine.detachIfCurrent(it) }
++        )
++    }
+ }
+ 
+ /** 音频专属舞台：流光背景 + 旋转唱片 + 频谱（视频纯音频模式复用） */
+--- a/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/SplashScreen.kt	1970-01-01 08:00:00.000000000 +0800
++++ b/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/SplashScreen.kt	2026-11-24 23:07:44.181463900 +0800
+@@ -0,0 +1,149 @@
++package com.duplayer.app.ui
++
++import android.annotation.SuppressLint
++import android.graphics.Color
++import android.view.ViewGroup
++import android.webkit.WebView
++import android.webkit.WebViewClient
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.size
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color as UiColor
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.viewinterop.AndroidView
++import com.duplayer.app.R
++import kotlinx.coroutines.delay
++
++/**
++ * v3.5 开屏页：原样展示用户提供的 `assets/splash.html`（纯 CSS 动画，无外链）。
++ *
++ * 行为约定（与用户要求一致）：
++ * - 2 秒（从「页面首帧真正可见」onPageCommitVisible 开始计时），结束后由 [onFinish] 切到正常 App 页面；
++ *   HTML 里的占位主界面在运行时隐藏，不会在切换瞬间闪出；
++ * - 首帧防灰底：WebView 初始 alpha=0，等 onPageCommitVisible 再置 1，
++ *   期间只露出深色底（#03050B），不会闪出 WebView 未绘制时的灰/白帧；
++ * - 无点击跳过、无交互，整屏吞掉触摸（透明层在 WebView 之上）；
++ * - HTML 不做任何改写，改版直接替换 assets/splash.html 即可；
++ * - 组件被移出组合时 WebView 随 Compose 一起销毁，不会在后台继续跑动画。
++ */
++@SuppressLint("SetJavaScriptEnabled")
++@Composable
++fun SplashScreen(
++    onFinish: () -> Unit,
++    durationMs: Long = 2000L,
++    /**
++     * 提前多久通知外部「首页可以开始组合了」。开屏是完全不透明的整屏，首页在下面组合
++     * 完全看不见，但缩略图解码能提前跑完 —— 开屏一消失首页就已经画好，
++     * 既不会闪出未绘制帧，也把「首页可见」提前约 0.2~0.3s。
++     */
++    prepareLeadMs: Long = PREPARE_LEAD_MS,
++    onPrepare: () -> Unit = {}
++) {
++    val finishNow by rememberUpdatedState(onFinish)
++    val prepareNow by rememberUpdatedState(onPrepare)
++    // 计时从「页面首帧真正可见」开始，而不是从组合开始：
++    // 冷启动时系统启动画面 → WebView 首次布局有 0.3~1s 延迟，若从组合计时，
++    // 用户看到的是黑屏/灰底而不是开屏动画。
++    var firstFrameVisible by remember { mutableStateOf(false) }
++    LaunchedEffect(firstFrameVisible) {
++        if (!firstFrameVisible) return@LaunchedEffect
++        val lead = prepareLeadMs.coerceIn(0L, durationMs)
++        delay(durationMs - lead)
++        prepareNow()
++        if (lead > 0L) delay(lead)
++        finishNow()
++    }
++    // 兜底：极端 ROM 上既不回调 onPageCommitVisible 也不回调 onPageFinished 时，
++    // 最迟 4.5s（组合起算）也要进 App（onFinish 幂等）
++    LaunchedEffect(Unit) {
++        delay(FALLBACK_TOTAL_MS)
++        prepareNow()
++        finishNow()
++    }
++    Box(Modifier.fillMaxSize().background(UiColor(0xFF03050B))) {
++        // WebView 首帧提交（onPageCommitVisible）之前，窗口里只有纯深色底，
++        // 冷启动时观感像「启动空屏」。这里垫一个系统同一个应用图标做原生占位：
++        // 系统启动画面（深底 + 图标）→ 我们的窗口（同底同图标）→ 开屏动画，视觉连续。
++        // 只用图标，不加文字/进度条/动效；首帧可见后本 if 直接移除，无过渡动画。
++        if (!firstFrameVisible) {
++            Image(
++                painter = painterResource(R.mipmap.ic_launcher),
++                contentDescription = null,
++                modifier = Modifier
++                    .align(Alignment.Center)
++                    .size(96.dp)
++            )
++        }
++        AndroidView(
++            factory = { c ->
++                WebView(c).apply {
++                    layoutParams = ViewGroup.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT
++                    )
++                    setBackgroundColor(Color.parseColor("#03050B"))
++                    settings.javaScriptEnabled = true
++                    settings.domStorageEnabled = true
++                    settings.allowFileAccess = true
++                    settings.mediaPlaybackRequiresUserGesture = true
++                    isVerticalScrollBarEnabled = false
++                    isHorizontalScrollBarEnabled = false
++                    overScrollMode = WebView.OVER_SCROLL_NEVER
++                    isLongClickable = false
++                    setOnLongClickListener { true }
++                    // 首帧防灰底：WebView 在第一次 commit 之前显示的是它自己的空白帧，
++                    // 直接置 0 让下面的深色底透出来，等真的画出来了再显示。
++                    alpha = 0f
++                    webViewClient = object : WebViewClient() {
++                        override fun onPageCommitVisible(view: WebView?, url: String?) {
++                            super.onPageCommitVisible(view, url)
++                            // 首帧已真正绘制：显示出来，并从这里开始计 2 秒
++                            view?.alpha = 1f
++                            firstFrameVisible = true
++                        }
++
++                        override fun onPageFinished(view: WebView?, url: String?) {
++                            // HTML 自带一个「开屏结束」的占位主界面（.player-shell），它会在
++                            // load+2s 由页面脚本露出。我们只借这一页做开屏，占位界面不该出现，
++                            // 这里在运行时把它隐藏（不改 HTML 文件本身），保证切到真 App 前始终是开屏画面。
++                            view?.evaluateJavascript(
++                                "try{document.querySelector('.player-shell').style.visibility='hidden'}catch(e){}",
++                                null
++                            )
++                            // 只为隐藏占位界面；计时锚点仍是 onPageCommitVisible。
++                        }
++                    }
++                    loadUrl("file:///android_asset/splash.html")
++                }
++            },
++            modifier = Modifier.fillMaxSize()
++        )
++        // 无点击跳过：透明层吞掉所有触摸，避免误触 WebView 里的链接/长按选择
++        Box(
++            Modifier.fillMaxSize().clickable(
++                interactionSource = remember { MutableInteractionSource() },
++                indication = null
++            ) { /* 开屏期间忽略一切点击 */ }
++        )
++    }
++}
++
++/** 开屏总兜底时长（从组合开始）：系统启动画面 ~0.9s + 开屏 2s + WebView 首帧余量 */
++private const val FALLBACK_TOTAL_MS = 4500L
++
++/** 首页提前组合的提前量：只影响首帧绘制是否与开屏重叠，不影响开屏可见时长 */
++private const val PREPARE_LEAD_MS = 380L
+--- a/Android/LumenPlayer/app/src/main/res/values/themes.xml	2026-11-23 21:35:22.815922600 +0800
++++ b/Android/LumenPlayer/app/src/main/res/values/themes.xml	2026-11-24 23:07:44.731899800 +0800
+@@ -1,6 +1,20 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <!--
++      v3.5：窗口底色必须是深色 (#03050B)。
++      原来沿用 android:Theme.Material.Light 的默认浅色 windowBackground，
++      冷启动/开屏首帧（WebView 还没绘制出来的那一帧）会透出灰白底 —— 实测 1.14s 截图仍是灰底。
++      显式指定深色底后：系统启动画面（Android 12+ 取 windowBackground）+ 开屏首帧都是深色。
++      App 内部各页面本身都自带深色背景，不受影响。
++    -->
+     <style name="Theme.DuPlayer" parent="android:Theme.Material.Light.NoActionBar">
++        <item name="android:windowBackground">#FF03050B</item>
++        <!-- Android 12+ 系统启动画面（minSdk=31，所有设备都走这里）：父主题是 Light，
++             不显式指定时系统会画白底 + 应用图标，冷启动第一眼是白闪。统一成深色。 -->
++        <item name="android:windowSplashScreenBackground">#FF03050B</item>
++        <!-- 系统启动画面上图标底部默认会垫一块白色圆形底板（父主题是 Light），
++             深色底一衬就成了醒目白点；一并改成同一个深色，冷启动全程无白/灰。 -->
++        <item name="android:windowSplashScreenIconBackgroundColor">#FF03050B</item>
+         <item name="android:statusBarColor">@android:color/transparent</item>
+         <item name="android:navigationBarColor">@android:color/transparent</item>
+         <item name="android:windowTranslucentStatus">true</item>

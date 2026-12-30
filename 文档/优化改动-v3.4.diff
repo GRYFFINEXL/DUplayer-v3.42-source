@@ -1,0 +1,811 @@
+--- workspace/baseline/Android/LumenPlayer/app/build.gradle.kts	2026-11-23 16:12:05.631985900 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/build.gradle.kts	2026-11-23 16:13:11.658824300 +0800
+@@ -3,6 +3,13 @@
+     id("org.jetbrains.kotlin.android")
+ }
+ 
++// ---- v3.4 体积优化开关（全部走 -P 属性，默认值即交付形态）----
++// 真机分发默认只打 arm64；模拟器/32 位兼容包用 -PincludeX86=true / -PincludeV7a=true 单独出。
++val includeX86: Boolean = providers.gradleProperty("includeX86").orNull == "true"
++val includeV7a: Boolean = providers.gradleProperty("includeV7a").orNull == "true"
++// 把 .so 以压缩方式打进 APK（安装时解压到 /data），体积再降约 40%。
++val compressNative: Boolean = providers.gradleProperty("compressNative").orNull == "true"
++
+ android {
+     namespace = "com.duplayer.app"
+     compileSdk = 34
+@@ -11,18 +18,28 @@
+         applicationId = "com.duplayer.app"
+         minSdk = 31
+         targetSdk = 34
+-        versionCode = 3
+-        versionName = "3.0"
++        versionCode = 4
++        versionName = "3.4"
+         vectorDrawables { useSupportLibrary = true }
+-        // 只保留安卓主流 ABI，显著减小体积（安卓12+ 设备基本都是 arm64）
++        // 真机分发只保留 arm64（minSdk 31 → Android 12+ 真机均为 64 位）。
++        // 需要模拟器/32 位兼容时用 -PincludeX86=true / -PincludeV7a=true 单独出测试包。
+         ndk {
+-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
++            val abis = mutableListOf("arm64-v8a")
++            if (includeX86) abis += "x86_64"
++            if (includeV7a) abis += "armeabi-v7a"
++            abiFilters += abis
+         }
++        // 只打包中文/英文资源，砍掉三方库带来的几十种语言 strings
++        resourceConfigurations += listOf("zh", "en")
+     }
+ 
+     buildTypes {
+         release {
+-            isMinifyEnabled = false
++            // 只删未引用代码 + 不混淆（VLC JNI 靠类名/方法名回调，混淆必崩）
++            isMinifyEnabled = true
++            isShrinkResources = true
++            isDebuggable = false
++            isJniDebuggable = false
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+         }
+     }
+@@ -34,8 +51,21 @@
+     buildFeatures { compose = true }
+     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+     packaging {
+-        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
++        // 仅在 -PcompressNative=true 时压缩原生库（AGP 8.5 只支持 android 顶层 packaging）
++        jniLibs { useLegacyPackaging = compressNative }
++        resources {
++            excludes += setOf(
++                "/META-INF/{AL2.0,LGPL2.1}",
++                "/META-INF/LICENSE*",
++                "/META-INF/NOTICE*",
++                "/META-INF/*.kotlin_module",
++                "/META-INF/DEPENDENCIES",
++                "/META-INF/INDEX.LIST",
++                "/META-INF/version"
++            )
++        }
+     }
++    bundle { language { enableSplit = true } }
+ }
+ 
+ dependencies {
+@@ -54,7 +84,7 @@
+     implementation("androidx.datastore:datastore-preferences:1.1.7") // 液态玻璃配置（禁 SharedPreferences）
+     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+ 
+-    implementation("io.coil-kt:coil-compose:2.6.0")
++    // v3.4：移除 io.coil-kt:coil-compose（全源码 0 引用，纯体积负担）
+     implementation("org.videolan.android:libvlc-all:3.6.0")
+ 
+     debugImplementation("androidx.compose.ui:ui-tooling")
+--- workspace/baseline/Android/LumenPlayer/app/proguard-rules.pro	2026-11-23 16:12:05.635989400 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/proguard-rules.pro	2026-11-23 16:13:11.693365900 +0800
+@@ -1,2 +1,29 @@
++# ============================================================
++# DuPlayer v3.4 R8 规则
++# 铁律：只删未引用代码，绝不重命名 —— libVLC 的 JNI 通过类名/方法名回调，
++#       一旦混淆就会在 native 侧拿到错误的符号并直接崩溃。
++# ============================================================
++
++# 不混淆（只做 shrink / optimize）
++-dontobfuscate
++
++# 反射 / 序列化 / Parcelable 依赖的元信息
++-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
++
++# 所有 native 方法名（libvlc / libvlcjni 双向回调）
++-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
++
++# VLC 全保留（3.6.0 大量反射 + JNI 字段访问）
+ -keep class org.videolan.** { *; }
+--keep class kotlin.** { *; }
++-dontwarn org.videolan.**
++
++# 枚举 valueOf / values（AspectMode / LibraryLayout / SortMode 走 valueOf）
++-keepclassmembers enum * { *; }
++
++# Parcelable CREATOR
++-keepclassmembers class * implements android.os.Parcelable { public static final ** CREATOR; }
++
++# Kotlin 元数据（Compose 编译器插件 / 反射注解需要）
++-keep class kotlin.Metadata { *; }
++
++# 注意：不要保留 `-keep class kotlin.** { *; }`，那会让 Kotlin 标准库完全无法裁剪。
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/MainActivity.kt	2026-11-23 16:12:05.675494400 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/MainActivity.kt	2026-11-23 16:18:15.987241900 +0800
+@@ -37,8 +37,11 @@
+ import com.duplayer.app.ui.ValentineScreen
+ import com.duplayer.app.ui.DisclaimerScreen
+ import com.duplayer.app.viewmodel.PlayerViewModel
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.withContext
+ 
+ class MainActivity : ComponentActivity() {
+ 
+@@ -130,18 +133,29 @@
+                 val libraryGridState = rememberLazyGridState()
+ 
+                 // 下拉状态栏媒体控制：实时更新封面/标题/进度/上下首
++                // v3.4：旧实现每 1000ms 在主线程调 getThumbnail/getAlbumArt ——
++                // MKV/AVI/4K 会走 MediaMetadataRetriever 每秒解码一整帧 4K，再跨 Binder
++                // 塞进 MediaSession 与通知，是第二大热源。改为「每个条目只解码一次
++                // + IO 线程 + 512px + 2s/4s 刷新」。
+                 val npItem by _playing.collectAsState()
+                 LaunchedEffect(npItem?.id, npItem?.type, screen) {
++                    var artId: Long = Long.MIN_VALUE
++                    var art: android.graphics.Bitmap? = null
+                     while (true) {
+                         val cur = npItem
+                         val e = engine
+                         if (screen == "player" && cur != null && e != null) {
++                            if (artId != cur.id) {
++                                artId = cur.id
++                                // 缓存命中后这里是一次内存查表；未命中才真正解码，且只在 IO 线程
++                                art = withContext(Dispatchers.IO) {
++                                    runCatching {
++                                        MediaRepository.getNotificationArt(this@MainActivity, cur)
++                                            ?: store.getCover(cur.id)
++                                    }.getOrNull()
++                                }
++                            }
+                             val st = e.state.value
+-                            val art = try {
+-                                if (cur.isVideo) MediaRepository.getThumbnail(this@MainActivity, cur)
+-                                else MediaRepository.getAlbumArt(this@MainActivity, cur)
+-                            } catch (_: Throwable) { null }
+-                                ?: store.getCover(cur.id)
+                             MediaNotification.update(
+                                 this@MainActivity, cur.name,
+                                 if (cur.isVideo) "视频 · ${cur.ext}" else "音频 · ${cur.ext}",
+@@ -149,8 +163,12 @@
+                                 e.getLength().let { if (it > 0) it else cur.duration },
+                                 art, hasPrev = true, hasNext = true
+                             )
+-                        } else MediaNotification.hide(this@MainActivity)
+-                        kotlinx.coroutines.delay(1000)
++                        } else {
++                            MediaNotification.hide(this@MainActivity)
++                            artId = Long.MIN_VALUE
++                            art = null
++                        }
++                        delay(if (engine?.state?.value?.playing == true) 2000L else 4000L)
+                     }
+                 }
+ 
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/data/MediaRepository.kt	2026-11-23 16:12:05.683493600 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/data/MediaRepository.kt	2026-11-23 16:17:57.738354300 +0800
+@@ -257,11 +257,43 @@
+     }
+ 
+     /**
++     * 视频/音频缩略图内存缓存（v3.4）。
++     *
++     * 旧实现里首页卡片、播放页封面、通知栏每秒刷新都会各自重新抽帧 —— MKV/AVI/4K 会走
++     * MediaMetadataRetriever 解码整帧，是第二大热源。这里统一按条目缓存，
++     * 容量 24MB（sizeOf 返回 KB，与 LruCache 的 maxSize 单位一致）。
++     * 注意：缓存中的 Bitmap 绝不允许 recycle（会被复用）。
++     */
++    private val thumbCache = object : android.util.LruCache<String, Bitmap>(24 * 1024) {
++        // sizeOf 返回 KB，与 maxSize 单位一致
++        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
++    }
++
++    private fun thumbKey(item: MediaItem): String = "${item.type}_${item.id}_${item.size}_${item.uri}"
++
++    /** 计算能把 max(w,h) 压到 ≤ maxPx 的最小 2 的幂采样率 */
++    private fun sampleSizeFor(w: Int, h: Int, maxPx: Int): Int {
++        if (w <= 0 || h <= 0 || maxPx <= 0) return 1
++        var s = 1
++        while (maxOf(w, h) / (s * 2) >= maxPx) s *= 2
++        return s
++    }
++
++    /**
+      * 视频封面：优先 MediaStore.loadThumbnail（API29+，系统缓存，毫秒级），
+      * 失败再用 MediaMetadataRetriever 对文件描述符抽帧（覆盖 MKV/AVI 等系统不建缩略图的格式）。
++     * v3.4：命中内存缓存直接返回；retriever 分支优先 getScaledFrameAtTime 直接出 512×288 小图。
+      */
+     fun getThumbnail(context: Context, item: MediaItem): Bitmap? {
+         if (!item.isVideo) return null
++        val key = thumbKey(item)
++        thumbCache.get(key)?.let { if (!it.isRecycled) return it }
++        val result = decodeThumbnail(context, item)
++        if (result != null) thumbCache.put(key, result)
++        return result
++    }
++
++    private fun decodeThumbnail(context: Context, item: MediaItem): Bitmap? {
+         if (Build.VERSION.SDK_INT >= 29) {
+             try {
+                 return context.contentResolver.loadThumbnail(
+@@ -285,7 +317,7 @@
+             } else {
+                 mmr.setDataSource(item.path)
+             }
+-            val frame = mmr.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
++            val frame = scaledFrame(mmr)
+             mmr.release()
+             afd?.close()
+             frame
+@@ -294,22 +326,76 @@
+             try {
+                 val mmr = MediaMetadataRetriever()
+                 mmr.setDataSource(context, android.net.Uri.parse(item.uri))
+-                val frame = mmr.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
++                val frame = scaledFrame(mmr)
+                 mmr.release()
+                 frame
+             } catch (_: Exception) { null }
+         }
+     }
+ 
+-    /** 音频封面（专辑内嵌图） */
+-    fun getAlbumArt(context: Context, item: MediaItem): Bitmap? = try {
++    /**
++     * 取一张「已经缩小」的帧：getScaledFrameAtTime 由 native 直接解码到目标尺寸，
++     * 不再把整帧 4K 图（约 33MB）搬进 Java 堆。失败才回退整帧 + 限制最大边 512。
++     */
++    private fun scaledFrame(mmr: MediaMetadataRetriever): Bitmap? {
++        val small = try {
++            mmr.getScaledFrameAtTime(
++                1_000_000,
++                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
++                THUMB_MAX_W,
++                THUMB_MAX_H
++            )
++        } catch (_: Throwable) { null }
++        if (small != null) return small
++        val full = try {
++            mmr.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
++        } catch (_: Throwable) { null } ?: return null
++        return limitMaxEdge(full, THUMB_MAX_W)
++    }
++
++    /** 把 Bitmap 等比缩到最大边 ≤ maxPx；已经够小则原样返回 */
++    private fun limitMaxEdge(src: Bitmap, maxPx: Int): Bitmap {
++        val maxEdge = maxOf(src.width, src.height)
++        if (maxEdge <= maxPx || maxEdge <= 0) return src
++        val scale = maxPx.toFloat() / maxEdge
++        val w = (src.width * scale).toInt().coerceAtLeast(1)
++        val h = (src.height * scale).toInt().coerceAtLeast(1)
++        return try {
++            Bitmap.createScaledBitmap(src, w, h, true)
++        } catch (_: Throwable) { src }
++    }
++
++    /**
++     * 通知栏封面：视频用 [getThumbnail]（已按 512 抽帧），音频用 [getAlbumArt]（512 采样解码）。
++     */
++    fun getNotificationArt(context: Context, item: MediaItem): Bitmap? =
++        if (item.isVideo) getThumbnail(context, item) else getAlbumArt(context, item, ART_PX)
++
++    /**
++     * 音频封面（专辑内嵌图）。
++     *
++     * v3.4：先用 inJustDecodeBounds 量出真实尺寸，再按目标 [maxPx] 计算 inSampleSize 解码，
++     * 避免整张 4000×4000（约 64MB）的专辑图直接进堆。
++     */
++    fun getAlbumArt(context: Context, item: MediaItem, maxPx: Int = 720): Bitmap? = try {
+         val afd = context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(item.uri), "r")
+         val mmr = MediaMetadataRetriever()
+         if (afd != null) mmr.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+         else mmr.setDataSource(item.path)
+-        val b = mmr.embeddedPicture?.let {
+-            android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
++        var b: Bitmap? = null
++        val bytes = mmr.embeddedPicture
++        if (bytes != null && bytes.isNotEmpty()) {
++            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
++            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
++            val opts = android.graphics.BitmapFactory.Options().apply {
++                inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxPx)
++            }
++            b = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+         }
+         mmr.release(); afd?.close(); b
+     } catch (_: Exception) { null }
++
++    private const val THUMB_MAX_W = 512
++    private const val THUMB_MAX_H = 288
++    private const val ART_PX = 512
+ }
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/data/SettingsStore.kt	2026-11-23 16:12:05.688494600 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/data/SettingsStore.kt	2026-11-23 16:18:07.701099200 +0800
+@@ -8,6 +8,9 @@
+ import kotlinx.coroutines.flow.StateFlow
+ import java.io.File
+ 
++/** 封面解码目标最大边（px）：卡片/唱片最大显示约 254dp，720px 足够 3x 屏且内存友好 */
++private const val COVER_PX = 720
++
+ /** 全局播放器设置 —— SharedPreferences 持久化 + 响应式状态 */
+ data class PlayerSettings(
+     // 解码
+@@ -196,16 +199,40 @@
+     // ---- 音频自定义封面 ----
+     val coverDir: File get() = File(context.filesDir, "covers").apply { mkdirs() }
+ 
++    /**
++     * 封面路径内存缓存（v3.4）：首页每个网格/列表卡片都会调 [getCoverPath]，
++     * 旧实现每次都走一次 SharedPreferences + File.exists()（磁盘 stat），
++     * 几百个条目滚动时是明显的主线程/IO 抖动。缓存同时也记录「无封面」的空串，
++     * 避免重复穿透。importCover / clearCover 同步维护该缓存。
++     */
++    private val coverPathCache = HashMap<Long, String>()
++
+     fun getCoverPath(id: Long): String {
++        coverPathCache[id]?.let { return it }
+         val p = prefs.getString("cover_$id", "") ?: ""
+-        return if (p.isNotEmpty() && File(p).exists()) p else ""
++        val valid = if (p.isNotEmpty() && File(p).exists()) p else ""
++        coverPathCache[id] = valid
++        return valid
+     }
+ 
++    /**
++     * 读封面位图。
++     * v3.4：不再固定 inSampleSize = 2（4000px 图仍有 2000px、约 16MB 进堆），
++     * 改为先只读边界算出能把最大边压到 ≤720px 的最小 2 的幂采样率。
++     */
+     fun getCover(id: Long): Bitmap? {
+         val p = getCoverPath(id)
+         if (p.isEmpty()) return null
+         return try {
+-            val o = BitmapFactory.Options().apply { inSampleSize = 2 }
++            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++            BitmapFactory.decodeFile(p, bounds)
++            val w = bounds.outWidth
++            val h = bounds.outHeight
++            var sample = 1
++            if (w > 0 && h > 0) {
++                while (maxOf(w, h) / (sample * 2) >= COVER_PX) sample *= 2
++            }
++            val o = BitmapFactory.Options().apply { inSampleSize = sample }
+             BitmapFactory.decodeFile(p, o)
+         } catch (_: Throwable) { null }
+     }
+@@ -226,6 +253,7 @@
+         if (out !== bmp) out.recycle()
+         bmp.recycle()
+         prefs.edit().putString("cover_$id", f.absolutePath).apply()
++        coverPathCache[id] = f.absolutePath
+         f.absolutePath
+       } catch (_: Throwable) { null }
+     }
+@@ -233,6 +261,7 @@
+     fun clearCover(id: Long) {
+         runCatching { File(getCoverPath(id)).delete() }
+         prefs.edit().remove("cover_$id").apply()
++        coverPathCache[id] = ""
+     }
+ 
+     // ---- 自定义皮肤图片 ----
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/MediaNotification.kt	2026-11-23 16:12:05.692493000 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/MediaNotification.kt	2026-11-23 16:17:43.540717700 +0800
+@@ -28,6 +28,11 @@
+ 
+     private var session: MediaSessionCompat? = null
+     private var lastTitle = ""
++    // v3.4：metadata 只在「标题 / 封面对象 / 时长」变化时重建。
++    // setPlaybackState 仍然每次都设（进度条要动），避免每 2s 把整份 metadata + 封面
++    // 跨 Binder 重新投递给系统媒体控件与通知栏。
++    private var lastArt: Bitmap? = null
++    private var lastDuration = -1L
+ 
+     fun ensure(ctx: Context) {
+         if (session != null) return
+@@ -77,13 +82,18 @@
+             )
+             .build()
+         s.setPlaybackState(state)
+-        s.setMetadata(MediaMetadataCompat.Builder()
+-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle)
+-            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration.coerceAtLeast(0))
+-            .apply { if (art != null) putBitmap(MediaMetadataCompat.METADATA_KEY_ART, art) }
+-            .build())
+-        lastTitle = title
++        // metadata（含大图封面）只在变化时重建：跨 Binder 传输 Bitmap 是本对象最贵的操作
++        if (lastTitle != title || lastArt !== art || lastDuration != duration) {
++            s.setMetadata(MediaMetadataCompat.Builder()
++                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
++                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle)
++                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration.coerceAtLeast(0))
++                .apply { if (art != null) putBitmap(MediaMetadataCompat.METADATA_KEY_ART, art) }
++                .build())
++            lastTitle = title
++            lastArt = art
++            lastDuration = duration
++        }
+ 
+         val open = PendingIntent.getActivity(ctx, 0,
+             Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
+@@ -123,6 +133,10 @@
+     }
+ 
+     fun hide(ctx: Context) {
++        // 收起时清掉去重基准：下次开播即使标题/时长恰好相同也必须重建 metadata
++        lastTitle = ""
++        lastArt = null
++        lastDuration = -1L
+         try {
+             ctx.getSystemService(NotificationManager::class.java)?.cancel(1001)
+         } catch (_: Throwable) {}
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/VlcEngine.kt	2026-11-23 16:12:05.694492500 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/player/VlcEngine.kt	2026-11-23 16:17:32.315755200 +0800
+@@ -89,10 +89,14 @@
+         mirror = settings.mirrorFlip
+         audioOnly = settings.audioOnlyMode
+         val subRel = (620f / settings.subtitleSize.coerceIn(12, 80)).toInt().coerceIn(8, 48)
+-        // 高码率视频需要足够解码线程；省电模式也不能压到 2 线程否则 4K 卡顿
+-        val threads = if (settings.powerSave && settings.decoderThreads == 0)
+-            Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+-        else settings.decoderThreads
++        // v3.4：省电模式原来是「顶到 4~8 线程」，在 8 核机上把 CPU 全打满（发热主因之一）。
++        // 改为限核：核数一半，夹在 2..4；用户显式设置线程数时永远尊重用户值；
++        // 0 表示交给 libVLC 自适应（ffmpeg 默认 = 核数）。
++        val threads = when {
++            settings.decoderThreads > 0 -> settings.decoderThreads
++            settings.powerSave -> (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
++            else -> 0
++        }
+         val args = ArrayList<String>().apply {
+             add("--no-video-title-show")
+             add("--avcodec-threads=$threads")
+@@ -134,13 +138,21 @@
+                         _state.value = _state.value.copy(playing = false, buffering = false)
+                     MediaPlayer.Event.Opening ->
+                         _state.value = _state.value.copy(opening = true, buffering = true)
+-                    MediaPlayer.Event.Buffering ->
+-                        _state.value = _state.value.copy(buffering = event.buffering < 99.5f)
+-                    MediaPlayer.Event.LengthChanged ->
+-                        if (event.lengthChanged > 0)
++                    MediaPlayer.Event.Buffering -> {
++                        // 只在状态真的翻转时写 State，过滤 VLC 的高频 0/100 抖动
++                        val b = event.buffering < 99.5f
++                        if (b != _state.value.buffering)
++                            _state.value = _state.value.copy(buffering = b)
++                    }
++                    MediaPlayer.Event.LengthChanged -> {
++                        if (event.lengthChanged > 0 && event.lengthChanged != _state.value.length)
+                             _state.value = _state.value.copy(length = event.lengthChanged)
+-                    MediaPlayer.Event.TimeChanged ->
+-                        _state.value = _state.value.copy(time = event.timeChanged)
++                    }
++                    MediaPlayer.Event.TimeChanged -> Unit
++                    // 进度由 PlayerScreen 轮询 engine.getTime() + 通知栏直接读 player.time。
++                    // 绝不把 VLC 4Hz 的 time 写进 State：PlayerScreen 在顶层 collectAsState()
++                    // 整个 State，写 time 会让整棵播放页（玻璃材质/Slider/AnimatedVisibility）
++                    // 每 250ms 重组一次，是持续发热与掉帧的主因。State.time 无任何消费方。
+                     MediaPlayer.Event.EndReached -> onEndReached?.invoke()
+                     MediaPlayer.Event.EncounteredError -> handleError()
+                 }
+@@ -400,7 +412,12 @@
+         media.addOption(":freetype-background-opacity=${settings.subtitleBg}")
+         media.addOption(":sub-margin=${settings.subtitleMargin}")
+         if (settings.skipLoopFilter) media.addOption(":avcodec-skiploopfilter=4")
+-        if (soft || settings.forceSoftware) media.addOption(":avcodec-hw=none")
++        if (soft || settings.forceSoftware) {
++            media.addOption(":avcodec-hw=none")
++            // 省电 + 软解时再开 ffmpeg 的非规范快速解码（跳过部分非必要的规范检查），
++            // 软解功耗明显下降；硬解路径与正常模式完全不受影响。
++            if (settings.powerSave) media.addOption(":avcodec-fast")
++        }
+         if (currentStartMs > 0) media.addOption(":start-time=${currentStartMs / 1000}")
+ 
+         // 大体积 / 高码率片自适应：加大缓存、跳环路滤波、允许丢帧，
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/Effects.kt	2026-11-23 16:12:05.702491500 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/Effects.kt	2026-11-23 16:46:29.163852300 +0800
+@@ -1,32 +1,84 @@
+ package com.duplayer.app.ui
+ 
+-import androidx.compose.animation.core.*
+ import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.runtime.Composable
+-import androidx.compose.runtime.getValue
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.State
++import androidx.compose.runtime.mutableLongStateOf
++import androidx.compose.runtime.remember
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import androidx.lifecycle.repeatOnLifecycle
++import kotlinx.coroutines.delay
+ import kotlin.math.PI
+ import kotlin.math.sin
+ 
+-/** 流光背景 —— 三个缓慢漂移的渐变光球，强度可调 */
++/**
++ * 全局唯一的低帧率动效时钟：返回「已运行毫秒数」的 [State]。
++ *
++ * 设计铁律（v3.4）：
++ * 1) **只有一个 State**。一个屏幕上的所有动画共用同一份时钟，每 tick 只写一次状态，
++ *    Canvas 每 tick 只重绘一次（不再是一个动画一个 State、各自触发一次全屏重绘）。
++ * 2) **只允许在绘制阶段读 `clock.value`**（`Canvas { }` / `graphicsLayer { }` 的 lambda 内）。
++ *    在那里读状态只会让「绘制/图层」失效，绝不触发组合阶段的重组；
++ *    一旦在 composable 体内读成 Float，读操作就落到组合阶段，会把整个 composable 重组。
++ * 3) 退到后台（非 RESUMED）自动停摆，回前台继续，杜绝后台空转耗电。
++ *
++ * @param fps 每秒推进的次数，内部限制在 6..30。
++ * @param label 记忆键，同一屏内多处使用必须给不同 label。
++ */
+ @Composable
+-fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 1f) {
+-    val trans = rememberInfiniteTransition(label = "aurora")
+-    val a1 by trans.animateFloat(
+-        0f, 1f, infiniteRepeatable(tween(22000, easing = LinearEasing), RepeatMode.Reverse), "a1"
+-    )
+-    val a2 by trans.animateFloat(
+-        0f, 1f, infiniteRepeatable(tween(28000, easing = LinearEasing), RepeatMode.Reverse), "a2"
+-    )
+-    val a3 by trans.animateFloat(
+-        0f, 1f, infiniteRepeatable(tween(19000, easing = LinearEasing), RepeatMode.Reverse), "a3"
+-    )
++internal fun rememberLoopClock(fps: Int = 20, label: String = ""): State<Long> {
++    val st = remember(label) { mutableLongStateOf(0L) }
++    val owner = LocalLifecycleOwner.current
++    LaunchedEffect(label, fps, owner) {
++        val step = (1000 / fps.coerceIn(6, 30)).toLong()
++        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
++            while (true) {
++                delay(step)
++                st.longValue += step
++            }
++        }
++    }
++    return st
++}
++
++/** 线性相位 0..1（等价 `tween(periodMs, LinearEasing)` 不重复模式） */
++private fun linearPhase(elapsedMs: Long, periodMs: Int): Float {
++    val period = periodMs.toLong().coerceAtLeast(1L)
++    return (elapsedMs % period).toFloat() / period.toFloat()
++}
++
++/** 三角波相位 0→1→0（等价 `RepeatMode.Reverse`） */
++private fun triPhase(elapsedMs: Long, periodMs: Int): Float {
++    val p = linearPhase(elapsedMs, periodMs)
++    return if (p <= 0.5f) p * 2f else (1f - p) * 2f
++}
++
++/**
++ * 流光背景 —— 三个缓慢漂移的渐变光球，强度可调。
++ *
++ * @param clock 可由同屏父级注入共享时钟（如播放页音频舞台，与频谱/唱片同源）。
++ *              不传则自建 12fps 时钟：三球共用这一份时钟，每 tick 只重绘一次。
++ */
++@Composable
++fun AuroraBackground(
++    modifier: Modifier = Modifier,
++    intensity: Float = 1f,
++    clock: State<Long>? = null
++) {
++    val c = clock ?: rememberLoopClock(fps = 12, label = "aurora")
+ 
+     Canvas(modifier.fillMaxSize()) {
++        val e = c.value              // 绘制阶段读取：只失效绘制，不触发重组
++        val a1 = triPhase(e, 22000)
++        val a2 = triPhase(e, 28000)
++        val a3 = triPhase(e, 19000)
+         val w = size.width
+         val h = size.height
+         val k = intensity.coerceIn(0f, 1.5f)
+@@ -48,24 +100,27 @@
+     }
+ }
+ 
+-/** 音频专属：流光频谱柱（随播放节奏起伏的视觉化动效） */
++/**
++ * 音频专属：流光频谱柱（随播放节奏起伏的视觉化动效）。
++ *
++ * @param clock 可由同屏的父级（如播放页 AudioStage）注入一份共享时钟；
++ *              不传则自建 20fps 时钟。共享时整屏每 tick 只重绘一次。
++ */
+ @Composable
+ fun AudioSpectrum(
+     modifier: Modifier = Modifier,
+     playing: Boolean,
+     bars: Int = 48,
+-    intensity: Float = 1f
++    intensity: Float = 1f,
++    clock: State<Long>? = null
+ ) {
+-    val trans = rememberInfiniteTransition(label = "spectrum")
+-    val phase by trans.animateFloat(
+-        0f, (2f * PI).toFloat(),
+-        infiniteRepeatable(tween(if (playing) 2600 else 9000, easing = LinearEasing)), "phase"
+-    )
+-    val breathe by trans.animateFloat(
+-        0.35f, 1f,
+-        infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "breathe"
+-    )
++    val c = clock ?: rememberLoopClock(fps = 20, label = "spectrum")
+     Canvas(modifier) {
++        val e = c.value              // 绘制阶段读取
++        val period = if (playing) 2600 else 9000
++        val phase = linearPhase(e, period) * (2f * PI).toFloat()
++        // 呼吸：0.35..1 的三角波（原 FastOutSlowIn 缓动在 20fps 下视觉等价）
++        val breathe = 0.35f + 0.65f * triPhase(e, 1800)
+         val w = size.width
+         val h = size.height
+         val gap = w / bars
+@@ -97,15 +152,21 @@
+     }
+ }
+ 
+-/** 呼吸光环（唱片/播放按钮周围） */
++/**
++ * 呼吸光环（唱片/播放按钮周围）。
++ *
++ * @param clock 同 [AudioSpectrum]，可由父级注入共享时钟。
++ */
+ @Composable
+-fun PulseRings(modifier: Modifier = Modifier, color: Color = Cyan, playing: Boolean = true) {
+-    val trans = rememberInfiniteTransition(label = "pulse")
+-    val t by trans.animateFloat(
+-        0f, 1f,
+-        infiniteRepeatable(tween(2600, easing = LinearEasing)), "t"
+-    )
++fun PulseRings(
++    modifier: Modifier = Modifier,
++    color: Color = Cyan,
++    playing: Boolean = true,
++    clock: State<Long>? = null
++) {
++    val c = clock ?: rememberLoopClock(fps = 20, label = "pulse")
+     Canvas(modifier) {
++        val t = linearPhase(c.value, 2600)   // 绘制阶段读取
+         val r = size.minDimension / 2f
+         for (i in 0..2) {
+             val p = ((t + i / 3f) % 1f)
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/PlayerScreen.kt	2026-11-23 16:12:05.707491300 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/PlayerScreen.kt	2026-11-23 16:46:44.774954800 +0800
+@@ -116,11 +116,21 @@
+         }
+     }
+ 
+-    // ---- 进度轮询：省电模式下降低频率 ----
++    // ---- 进度轮询：分级频率（v3.4）----
++    // 拖动中 250ms（跟手）/ 控件隐藏 1200ms（画面优先，肉眼看不出）/ 省电 500ms / 默认 250ms。
++    // powerSave 必须每次现读 store.state.value，不能用闭包捕获的 s，否则永远读到启动时的值。
++    val controlsNow by rememberUpdatedState(showControls)
++    val seekingNow by rememberUpdatedState(seeking)
+     LaunchedEffect(Unit) {
+         while (true) {
+-            delay(if (s.powerSave) 500L else 250L)
+-            if (!seeking) {
++            val interval = when {
++                seekingNow -> 250L
++                !controlsNow -> 1200L
++                store.state.value.powerSave -> 500L
++                else -> 250L
++            }
++            delay(interval)
++            if (!seekingNow) {
+                 position = engine.getTime()
+                 val l = engine.getLength()
+                 if (l > 0) duration = l
+@@ -488,8 +498,12 @@
+     intensity: Float,
+     audioOnly: Boolean = false
+ ) {
++    // v3.4：整个音频舞台共用一份 20fps 时钟（脉冲/唱片/频谱同源）→ 每 tick 只重绘一次。
++    // 所有读取都在 Canvas / graphicsLayer 的绘制阶段完成，绝不在这里读成 Float（否则整段重组）。
++    val stageClock = rememberLoopClock(fps = 20, label = "audostage")
+     Box(Modifier.fillMaxSize().background(Color.Black)) {
+-        AuroraBackground(intensity = intensity * 1.35f)
++        // 流光背景也复用舞台时钟：整屏只有一份 State、每 tick 只重绘一次
++        AuroraBackground(intensity = intensity * 1.35f, clock = stageClock)
+         CustomSkinBackdrop(LocalSkinImage.current, dim = 0.72f)
+         Box(Modifier.fillMaxSize().background(Color.Black.copy(0.28f)))
+         Column(
+@@ -506,12 +520,16 @@
+                 Spacer(Modifier.height(14.dp))
+             }
+             Box(Modifier.size(254.dp), contentAlignment = Alignment.Center) {
+-                PulseRings(Modifier.size(254.dp), Cyan, playing)
+-                val rot by rememberInfiniteTransition("disc").animateFloat(
+-                    0f, 360f, infiniteRepeatable(tween(16000, easing = LinearEasing)), "r")
++                PulseRings(Modifier.size(254.dp), Cyan, playing, clock = stageClock)
++                // v3.4：唱片旋转复用舞台时钟，且只在 graphicsLayer 的绘制阶段读 clock.value，
++                // 只失效该图层、不重组 AudioStage（原 rememberInfiniteTransition 是 120Hz 重绘）
+                 Box(
+                     Modifier.size(200.dp).clip(CircleShape)
+-                        .graphicsLayer { rotationZ = if (playing) rot else 0f }
++                        .graphicsLayer {
++                            rotationZ = if (playing) {
++                                (stageClock.value % 16000L).toFloat() / 16000f * 360f
++                            } else 0f
++                        }
+                         .background(Brush.sweepGradient(listOf(Violet, Cyan, Pink, Violet)))
+                         .padding(6.dp),
+                     contentAlignment = Alignment.Center
+@@ -547,7 +565,7 @@
+             )
+             Spacer(Modifier.height(18.dp))
+             AudioSpectrum(Modifier.fillMaxWidth().height(92.dp).padding(horizontal = 28.dp),
+-                playing = playing, intensity = intensity)
++                playing = playing, intensity = intensity, clock = stageClock)
+         }
+     }
+ }
+--- workspace/baseline/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/glass/GlassSurface.kt	2026-11-23 16:12:05.729492900 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/app/src/main/java/com/duplayer/app/ui/glass/GlassSurface.kt	2026-11-23 16:17:21.110472300 +0800
+@@ -220,18 +220,39 @@
+     if (grain) drawGrain(w, h, 0.015f)
+ }
+ 
+-/** 1~2% 噪点：防 8bit 渐变 banding；确定性伪随机，静默态零重绘 */
+-private fun DrawScope.drawGrain(w: Float, h: Float, base: Float) {
+-    val step = 24f
+-    var y = 0f
+-    while (y < h) {
+-        var x = 0f
+-        while (x < w) {
+-            val n = ((x * 13 + y * 7).toInt() and 15) / 255f
+-            drawRect(Color.White.copy(alpha = base + n * 0.002f),
+-                Offset(x, y), Size(2f, 2f))
+-            x += step
+-        }
+-        y += step
++/**
++ * 噪点笔刷：一次性生成 64×64 的确定性噪点位图并做 REPEAT 平铺。
++ *
++ * v3.4：原实现以 24px 步长双重循环逐个 drawRect(2×2)，1080×300 的底栏每帧约 560 次
++ * 绘制、全屏面板上千次，纯 CPU 绘制指令开销。改为 1 次 drawRect + BitmapShader，
++ * 视觉上仍是 1~2% 的白色噪点（防 8bit 渐变 banding），但绘制调用从上千次降到 1 次。
++ * `by lazy` 只生成一次，且不持 Context，无泄漏风险。
++ */
++private val grainBrush: ShaderBrush by lazy {
++    val n = 64
++    val px = IntArray(n * n) { i ->
++        val v = ((i * 13 + (i / n) * 7) and 15)
++        android.graphics.Color.argb((6 + v).coerceAtMost(20), 255, 255, 255)
+     }
++    val bmp = android.graphics.Bitmap.createBitmap(
++        px, n, n, android.graphics.Bitmap.Config.ARGB_8888
++    )
++    ShaderBrush(
++        android.graphics.BitmapShader(
++            bmp,
++            android.graphics.Shader.TileMode.REPEAT,
++            android.graphics.Shader.TileMode.REPEAT
++        )
++    )
++}
++
++/** 1~2% 噪点：防 8bit 渐变 banding；确定性伪随机，静默态零重绘（1 次 drawRect） */
++private fun DrawScope.drawGrain(w: Float, h: Float, base: Float) {
++    // 显式给 w×h：与原逐点绘制覆盖范围完全一致（不依赖 DrawScope.size）
++    drawRect(
++        brush = grainBrush,
++        topLeft = Offset(0f, 0f),
++        size = Size(w, h),
++        alpha = (base * 4f).coerceIn(0f, 1f)
++    )
+ }
+--- workspace/baseline/Android/LumenPlayer/gradle.properties	2026-11-23 16:12:05.620481800 +0800
++++ duplayer/DuPlayer-v3.3-源码/Android/LumenPlayer/gradle.properties	2026-11-23 16:13:26.621857400 +0800
+@@ -4,3 +4,12 @@
+ android.nonTransitiveRClass=true
+ org.gradle.daemon=true
+ org.gradle.parallel=true
++# 源码目录含非 ASCII 字符（源码），AGP 会直接拒绝构建；仅为放行路径检查，
++# 不改变任何产物形态（本机 AGP 8.5.2 + JDK17 在中文路径下编译/打包正常）。
++android.overridePathCheck=true
++# ---- v3.4 体积优化（构建层）----
++android.nonFinalResIds=true
++android.enableResourceOptimizations=true
++org.gradle.caching=true
++org.gradle.configureondemand=false
++kotlin.incremental=true

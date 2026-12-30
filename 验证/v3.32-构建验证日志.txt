@@ -1,0 +1,86 @@
+DuPlayer v3.32 构建与 APK 校验日志
+==================================
+
+时间：2026-12-19（UTC+8）
+工具链：JDK 17、Android SDK build-tools 34.0.0、Gradle 8.9 / AGP 8.5.2
+
+1. 单元测试
+-----------
+命令：./gradlew testDebugUnitTest --no-daemon --max-workers=1 --console=plain
+结果：BUILD SUCCESSFUL
+报告：app/build/test-results/testDebugUnitTest/TEST-com.duplayer.app.data.YtDlpParserTest.xml
+      tests="15" skipped="0" failures="0" errors="0"
+
+2. Release 构建
+---------------
+命令：./gradlew assembleRelease --no-daemon --max-workers=1 --console=plain
+首次结果：BUILD SUCCESSFUL in 8m 7s
+最终源码强制重编译后：BUILD SUCCESSFUL in 6m 30s（49 actionable tasks: 9 executed, 40 up-to-date）
+说明：R8 输出 “error occurred when parsing kotlin metadata” 为 Kotlin 1.9 与 AGP 8.5
+      内置 R8 的已知元数据版本告警，不阻断构建；APK 正常生成并通过以下校验。
+
+3. APK 交付信息
+---------------
+文件：DuPlayer-v3.32-arm64.apk
+大小：47,212,450 字节
+SHA-256：de1f0a1043c66c66bbc7d64f85d787cc21b63d7e2f4549251ecdd7ffbce6ad90
+
+4. apksigner verify --verbose --print-certs
+-------------------------------------------
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=DuPlayer, OU=DuPlayer, O=DuPlayer, C=CN
+Signer #1 certificate SHA-256 digest: 6fa04a9e4e1d92c3e032878649aff6a1f58f83780b9871021c5fde3069dd34f3
+Signer #1 certificate SHA-1 digest: fbcfdff62dd51d1ac2e06130e145118d7abf417b
+Signer #1 certificate MD5 digest: b36ca712709941fffefa3fb8d4317b05
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+Signer #1 public key SHA-256 digest: 381e16e5fd7028fcdc81e6b38a5a09bcc3619e6a3e01118577202a9983eb14b3
+Signer #1 public key SHA-1 digest: 21aa240e4c08a72613a08d8429014c155bd633fe
+Signer #1 public key MD5 digest: 4328ad756006aa87ff54b9af54bfebc9
+
+5. zipalign -c -v 4
+-------------------
+...（前略，全部条目 OK）
+47163396 resources.arsc (OK)
+Verification succesful
+
+6. aapt2 dump badging
+---------------------
+package: name='com.duplayer.app' versionCode='32' versionName='3.32' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'
+sdkVersion:'31'
+targetSdkVersion:'34'
+application-label:'DuPlayer'
+native-code: 'arm64-v8a'
+
+7. APK 内 arm64-v8a 原生库
+---------------------------
+lib/arm64-v8a/libandroidx.graphics.path.so
+lib/arm64-v8a/libc++_shared.so
+lib/arm64-v8a/libdatastore_shared_counter.so
+lib/arm64-v8a/libmediainfo.so
+lib/arm64-v8a/libpython.so
+lib/arm64-v8a/libpython.zip.so
+lib/arm64-v8a/libqjs.so
+lib/arm64-v8a/libvlc.so
+lib/arm64-v8a/libvlcjni.so
+lib/arm64-v8a/libzen.so
+
+8. keystore 证书核对
+--------------------
+Owner: CN=DuPlayer, OU=DuPlayer, O=DuPlayer, C=CN
+Issuer: CN=DuPlayer, OU=DuPlayer, O=DuPlayer, C=CN
+Valid from: Fri Dec 18 14:03:26 SGT 2026 until: Tue May 05 14:03:26 SGT 2054
+SHA256: 6F:A0:4A:9E:4E:1D:92:C3:E0:32:87:86:49:AF:F6:A1:F5:8F:83:78:0B:98:71:02:1C:5F:DE:30:69:DD:34:F3
+（与 APK 签名证书 SHA-256 一致）
+
+9. 验证边界
+-----------
+沙盒无 Android 真机/模拟器，未执行实机安装、真实解码画面与交互回归；安装后请按
+交付说明-v3.32.md 第 5 节清单真机确认。

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usb_excl_title">USB 独占输出（Bit-perfect）</string>
+    <string name="usb_excl_subtitle">绕过系统混音器与 SRC 重采样，按歌曲原生采样率/位深直通外接 USB DAC</string>
+    <string name="usb_excl_request_permission">请求 USB DAC 权限（开启真独占）</string>
+    <string name="usb_excl_route_label">输出路线策略</string>
+    <string name="usb_excl_status_header">当前实时输出链路状态</string>
+    <string name="usb_excl_dac_none">未检测到外接 USB DAC</string>
+    <string name="usb_excl_vol_label">音量控制（硬件优先）</string>
+    <string name="usb_excl_sw_vol_warning">当前设备无硬件音量，已回退软件音量（当前非完全位完美）</string>
+</resources>

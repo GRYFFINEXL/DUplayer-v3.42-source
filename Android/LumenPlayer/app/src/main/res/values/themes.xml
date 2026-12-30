@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      v3.5：窗口底色必须是深色 (#03050B)。
+      原来沿用 android:Theme.Material.Light 的默认浅色 windowBackground，
+      冷启动/开屏首帧（WebView 还没绘制出来的那一帧）会透出灰白底 —— 实测 1.14s 截图仍是灰底。
+      显式指定深色底后：系统启动画面（Android 12+ 取 windowBackground）+ 开屏首帧都是深色。
+      App 内部各页面本身都自带深色背景，不受影响。
+    -->
+    <style name="Theme.DuPlayer" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FF03050B</item>
+        <!-- Android 12+ 系统启动画面（minSdk=31，所有设备都走这里）：父主题是 Light，
+             不显式指定时系统会画白底 + 应用图标，冷启动第一眼是白闪。统一成深色。 -->
+        <item name="android:windowSplashScreenBackground">#FF03050B</item>
+        <!-- 系统启动画面上图标底部默认会垫一块白色圆形底板（父主题是 Light），
+             深色底一衬就成了醒目白点；一并改成同一个深色，冷启动全程无白/灰。 -->
+        <item name="android:windowSplashScreenIconBackgroundColor">#FF03050B</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowTranslucentStatus">true</item>
+        <item name="android:windowTranslucentNavigation">true</item>
+    </style>
+</resources>

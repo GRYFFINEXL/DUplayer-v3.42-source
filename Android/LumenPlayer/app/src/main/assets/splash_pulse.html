@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>DUplayer · PULSE</title>
+<style>
+:root{
+  --bg:#04070a;
+  --acid:#c8ff2e;
+  --ice:#e8f4ff;
+  --dim:#5d6b78;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg)}
+body{
+  color:var(--ice);
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC",monospace;
+}
+.stage{position:absolute;inset:0;overflow:hidden}
+
+/* 细竖线栅格：固定背景，不参与动画 */
+.stage::before{
+  content:"";position:absolute;inset:0;
+  background-image:repeating-linear-gradient(90deg,rgba(200,255,46,.055) 0 1px,transparent 1px 9.09%);
+  opacity:.9;
+}
+/* 底部压暗，保证文字始终可读 */
+.stage::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(4,7,10,.55) 0%,rgba(4,7,10,0) 38%,rgba(4,7,10,.86) 100%);
+}
+
+.top{
+  position:absolute;top:calc(18px + env(safe-area-inset-top));left:22px;right:22px;
+  display:flex;justify-content:space-between;align-items:flex-start;
+  font-size:9px;letter-spacing:.26em;color:var(--dim);text-transform:uppercase;
+  z-index:3;
+}
+.top b{color:var(--acid);font-weight:600}
+
+/* 心电脉冲：SVG 描边一次性跑完，只动 stroke-dashoffset */
+.pulse{
+  position:absolute;left:0;right:0;top:50%;height:34vh;transform:translateY(-50%);
+  z-index:1;
+}
+.pulse svg{width:100%;height:100%;display:block}
+.pulse path{
+  fill:none;stroke:var(--acid);stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;
+  stroke-dasharray:1400;stroke-dashoffset:1400;
+  animation:trace 1.75s cubic-bezier(.22,.9,.2,1) .05s forwards;
+  filter:drop-shadow(0 0 6px rgba(200,255,46,.55));
+}
+@keyframes trace{to{stroke-dashoffset:0}}
+.pulse .ghost{
+  stroke:rgba(200,255,46,.16);stroke-dashoffset:0;animation:none;filter:none;
+}
+
+/* 呼吸圆环 */
+.rings{position:absolute;left:50%;top:50%;width:0;height:0;z-index:0}
+.rings i{
+  position:absolute;left:0;top:0;width:220px;height:220px;margin:-110px 0 0 -110px;
+  border:1px solid rgba(200,255,46,.22);border-radius:50%;
+  opacity:0;animation:ring 1.9s ease-out forwards;
+}
+.rings i:nth-child(2){animation-delay:.34s}
+.rings i:nth-child(3){animation-delay:.68s}
+@keyframes ring{
+  0%{opacity:.55;transform:scale(.18)}
+  70%{opacity:.12}
+  100%{opacity:0;transform:scale(2.4)}
+}
+
+/* 品牌字：逐字上浮，clip 遮罩 */
+.brand{
+  position:absolute;left:22px;right:22px;bottom:calc(74px + env(safe-area-inset-bottom));
+  z-index:3;
+}
+.brand .row{display:flex;overflow:hidden;line-height:.86}
+.brand .row span{
+  display:block;font-family:"Arial Narrow",Impact,"PingFang SC",sans-serif;
+  font-weight:800;font-size:clamp(44px,13.5vw,86px);letter-spacing:-.02em;
+  transform:translateY(112%);animation:rise .62s cubic-bezier(.16,1,.3,1) forwards;
+}
+.brand .row span:nth-child(1){animation-delay:.10s}
+.brand .row span:nth-child(2){animation-delay:.16s}
+.brand .row span:nth-child(3){animation-delay:.22s}
+.brand .row span:nth-child(4){animation-delay:.28s}
+.brand .row span:nth-child(5){animation-delay:.34s}
+.brand .row span:nth-child(6){animation-delay:.40s}
+.brand .row span:nth-child(7){animation-delay:.46s}
+.brand .row span:nth-child(8){animation-delay:.52s}
+.brand .row span.hot{color:var(--acid)}
+@keyframes rise{to{transform:translateY(0)}}
+
+.meta{
+  display:flex;justify-content:space-between;align-items:baseline;gap:16px;
+  margin-top:14px;font-size:8.5px;letter-spacing:.2em;color:var(--dim);
+  text-transform:uppercase;white-space:nowrap;
+}
+.meta>span{overflow:hidden;text-overflow:ellipsis}
+.meta em{font-style:normal;color:var(--ice);opacity:0;animation:fade .5s ease .9s forwards}
+@keyframes fade{to{opacity:1}}
+
+/* 进度发丝线：1.9s 走满，正好衔接到 App */
+.hair{
+  position:absolute;left:22px;right:22px;bottom:calc(46px + env(safe-area-inset-bottom));
+  height:1px;background:rgba(232,244,255,.13);z-index:3;overflow:hidden;
+}
+.hair::after{
+  content:"";position:absolute;inset:0;transform-origin:0 50%;
+  background:linear-gradient(90deg,var(--acid),rgba(200,255,46,.25));
+  transform:scaleX(0);animation:fill 1.9s cubic-bezier(.4,0,.3,1) forwards;
+}
+@keyframes fill{to{transform:scaleX(1)}}
+
+.tick{
+  position:absolute;right:22px;top:50%;transform:translateY(-50%);
+  display:flex;flex-direction:column;gap:6px;z-index:3;
+}
+.tick i{display:block;width:10px;height:1px;background:rgba(232,244,255,.28)}
+.tick i:nth-child(3n){width:20px;background:var(--acid);opacity:.7}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="top"><span>DU<b>player</b> / pulse</span><span>a/v core</span></div>
+
+  <div class="rings"><i></i><i></i><i></i></div>
+
+  <div class="pulse">
+    <svg viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+      <path class="ghost" d="M0 150 H250 l26 -6 l16 22 l20 -74 l22 116 l20 -58 h74 H470 l26 -8 l18 20 l22 -70 l22 112 l20 -54 h78 H700 l26 -6 l16 22 l20 -74 l22 116 l20 -58 h176"/>
+      <path d="M0 150 H250 l26 -6 l16 22 l20 -74 l22 116 l20 -58 h74 H470 l26 -8 l18 20 l22 -70 l22 112 l20 -54 h78 H700 l26 -6 l16 22 l20 -74 l22 116 l20 -58 h176"/>
+    </svg>
+  </div>
+
+  <div class="tick"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+  <div class="brand">
+    <div class="row"><span>D</span><span>U</span><span class="hot">P</span><span>L</span><span>A</span><span>Y</span><span>E</span><span>R</span></div>
+    <div class="meta"><span>signal lock · 音频 / 视频引擎</span><em>ready</em></div>
+  </div>
+
+  <div class="hair"></div>
+</div>
+</body>
+</html>
