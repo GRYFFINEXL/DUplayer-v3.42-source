@@ -81,16 +81,14 @@ fun GlassSurface(
         Box(modifier.then(classic), content = content)
         return
     }
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg by store.config.collectAsState(initial = GlassConfig())
+    val cfg = LocalGlassConfig.current
 
     if (cfg.mode == GlassMode.SYSTEM) {
         Box(modifier.then(systemModifier), content = content)
         return
     }
 
-    val tier = GlassCapabilities.current
+    val tier = LocalGlassTier.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val highlightAngle by animateFloatAsState(
@@ -108,8 +106,7 @@ fun GlassSurface(
     }
     // v3.34：真实背景采样 + AGSL 边缘折射；不可用时自动回落到原来的 GPU 磨砂
     val sampler = LocalBackdropSampler.current
-    val lensOn = sampler != null && tier == GlassTier.FULL &&
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+    val lensOn = sampler != null && GlassCapabilities.canRefract(tier)
     var lensEffect by remember(sampler) { mutableStateOf<RenderEffect?>(null) }
     var lensKey by remember(sampler) { mutableStateOf("") }
     val layoutDir = LocalLayoutDirection.current
@@ -128,12 +125,11 @@ fun GlassSurface(
     Box(modifier.then(lensModifier)) {
         // ① 超轻磨砂基底：独立的 GPU 模糊层，降低不透明度让背景更通透，绝不糊内容/文字/视频帧
         if (tier != GlassTier.TINT) {
-            val capturing = sampler?.capturing == true
             Box(
                 Modifier.matchParentSize()
                     .clip(shape)
                     .graphicsLayer {
-                        // 采样期间玻璃层不画自己，避免抓屏自反馈
+                        val capturing = sampler?.capturing == true
                         renderEffect = if (capturing) null
                             else if (lensEffect != null && sampler?.isAvailable() == true) lensEffect
                             else GlassCapabilities.blurRenderEffect(blurPx)
@@ -141,7 +137,7 @@ fun GlassSurface(
                             else (0.62f - 0.18f * intensity).coerceIn(0.38f, 0.65f)
                     }
                     .drawBehind {
-                        if (!capturing) drawFrosted(this, size.width, size.height, intensity)
+                        if (sampler?.capturing != true) drawFrosted(this, size.width, size.height, intensity)
                     }
             )
         }
@@ -169,11 +165,9 @@ fun GlassSurface(
 fun Modifier.liquidGlass(role: GlassRole, shape: Shape = shapeOf(role)): Modifier {
     val classic = classicGlass(shape)
     if (classic != null) return this.then(classic)
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg by store.config.collectAsState(initial = GlassConfig())
+    val cfg = LocalGlassConfig.current
     val intensity = cfg.intensity
-    val tier = GlassCapabilities.current
+    val tier = LocalGlassTier.current
     val bandPx = with(LocalDensity.current) { role.edgeBand.toPx() }
     val sampler = LocalBackdropSampler.current
     val layoutDir = LocalLayoutDirection.current
@@ -322,14 +316,16 @@ private fun DrawScope.drawGrain(w: Float, h: Float, base: Float) {
 /** 经典皮肤的采样源（绝不包含玻璃自身的那一层）；null = 沿用旧绘制。 */
 val LocalClassicBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
-/** 开关打开、设备支持且当前屏幕提供了采样源时返回真玻璃 Modifier。 */
+/** 开关打开、设备支持真折射(API 33+ FULL)且当前屏幕提供了采样源时返回真玻璃 Modifier。 */
 @Composable
 fun classicGlass(shape: Shape, source: Backdrop? = LocalClassicBackdrop.current): Modifier? {
     val backdrop = source ?: return null
     val rounded = shape as? CornerBasedShape ?: return null
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg by store.config.collectAsState(initial = GlassConfig())
-    if (cfg.mode == GlassMode.SYSTEM || GlassCapabilities.current == GlassTier.TINT) return null
-    return Modifier.liquidSurface(backdrop, rounded).clip(rounded)
+    val cfg = LocalGlassConfig.current
+    val tier = LocalGlassTier.current
+    if (cfg.mode == GlassMode.SYSTEM || !GlassCapabilities.canRefract(tier)) return null
+    return Modifier
+        .liquidSurface(backdrop, rounded)
+        .clip(rounded)
+        .border(1.dp, specularBorderBrush(cfg.intensity), rounded)
 }

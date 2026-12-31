@@ -80,7 +80,8 @@ class BackdropSampler(private val root: View) {
             val bw = (rw * SCALE).toInt().coerceAtLeast(1)
             val bh = (rh * SCALE).toInt().coerceAtLeast(1)
             if (bitmap == null || bw != lastW || bh != lastH) {
-                bitmap?.recycle()
+                // 不主动调用 bitmap.recycle()：RenderThread / RuntimeShader 可能仍持有上一帧引用，
+                // 交由 GC 回收避免 SIGSEGV / "trying to use a recycled bitmap"。
                 bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                 val sh = BitmapShader(bitmap!!, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
                 sh.setLocalMatrix(Matrix().apply { setScale(SCALE, SCALE) })
@@ -100,15 +101,16 @@ class BackdropSampler(private val root: View) {
             // 让玻璃层的 RenderEffect 在新一帧用上刚采到的真实背景
             root.invalidate()
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("BackdropSampler", "capture failed, degrading safely: ${t.message}")
             failed = true
             false
         }
     }
 
     fun release() {
+        synchronized(lenses) { lenses.clear() }
         bitmapShader = null
-        bitmap?.recycle()
         bitmap = null
         lastW = 0; lastH = 0
     }
@@ -117,18 +119,15 @@ class BackdropSampler(private val root: View) {
 /** 每屏一个采样器；所有玻璃控件共享同一份背景位图，避免重复抓屏。 */
 val LocalBackdropSampler = staticCompositionLocalOf<BackdropSampler?> { null }
 
-/** 把采样器装到界面根节点；SYSTEM / 低档设备完全不分配位图、不启动定时器。 */
+/** 把采样器装到界面根节点；SYSTEM / 低档设备 / 经典与 iOS 真玻璃皮肤完全不分配位图、不启动定时器。 */
 @Composable
 fun GlassBackdropHost(active: Boolean = true, content: @Composable () -> Unit) {
     val view = LocalView.current
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg = store.config.collectAsState(initial = GlassConfig()).value
-    val tier = GlassCapabilities.current
-    // v3.41：iOS 皮肤（active=false）不再启用 8fps 定时位图截屏，
-    // 改用 ui/liquidglass 的 layerBackdrop；其它三套皮肤保持原逻辑（active 默认 true）。
-    val enabled = active && cfg.mode == GlassMode.LIQUID && tier == GlassTier.FULL &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val cfg = LocalGlassConfig.current
+    val tier = LocalGlassTier.current
+    // v3.43：经典与 iOS 皮肤走 Kyant layerBackdrop，播放页含 SurfaceView 绝不抓屏；
+    // 仅在 NEO/流体非播放页且 LIQUID + FULL 档时按需启用。
+    val enabled = active && cfg.mode == GlassMode.LIQUID && GlassCapabilities.canRefract(tier)
     val sampler = remember(view, enabled) {
         if (enabled) runCatching { BackdropSampler(view) }.getOrNull() else null
     }

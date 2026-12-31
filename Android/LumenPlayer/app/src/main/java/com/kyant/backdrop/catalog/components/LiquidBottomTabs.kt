@@ -82,14 +82,19 @@ fun LiquidBottomTabs(
         contentAlignment = Alignment.CenterStart
     ) {
         val density = LocalDensity.current
+        val safeTabsCount = tabsCount.coerceAtLeast(1)
         val tabWidth = with(density) {
-            (constraints.maxWidth.toFloat() - 8f.dp.toPx()) / tabsCount
+            ((constraints.maxWidth.toFloat() - 8f.dp.toPx()) / safeTabsCount).coerceAtLeast(1f)
         }
+        val currentTabWidth by androidx.compose.runtime.rememberUpdatedState(tabWidth)
+        val currentSelectedTabIndex by androidx.compose.runtime.rememberUpdatedState(selectedTabIndex)
+        val currentOnTabSelected by androidx.compose.runtime.rememberUpdatedState(onTabSelected)
 
         val offsetAnimation = remember { Animatable(0f) }
         val panelOffset by remember(density) {
             derivedStateOf {
-                val fraction = (offsetAnimation.value / constraints.maxWidth).fastCoerceIn(-1f, 1f)
+                val maxW = constraints.maxWidth.coerceAtLeast(1)
+                val fraction = (offsetAnimation.value / maxW).fastCoerceIn(-1f, 1f)
                 with(density) {
                     4f.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
                 }
@@ -98,20 +103,20 @@ fun LiquidBottomTabs(
 
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
-        var currentIndex by remember(selectedTabIndex) {
-            mutableIntStateOf(selectedTabIndex())
+        var currentIndex by remember(safeTabsCount) {
+            mutableIntStateOf(selectedTabIndex().coerceIn(0, safeTabsCount - 1))
         }
-        val dampedDragAnimation = remember(animationScope) {
+        val dampedDragAnimation = remember(animationScope, safeTabsCount) {
             DampedDragAnimation(
                 animationScope = animationScope,
-                initialValue = selectedTabIndex().toFloat(),
-                valueRange = 0f..(tabsCount - 1).toFloat(),
+                initialValue = selectedTabIndex().coerceIn(0, safeTabsCount - 1).toFloat(),
+                valueRange = 0f..(safeTabsCount - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
                 pressedScale = 78f / 56f,
                 onDragStarted = {},
                 onDragStopped = {
-                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, safeTabsCount - 1)
                     currentIndex = targetIndex
                     animateToValue(targetIndex.toFloat())
                     animationScope.launch {
@@ -123,8 +128,8 @@ fun LiquidBottomTabs(
                 },
                 onDrag = { _, dragAmount ->
                     updateValue(
-                        (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
-                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                        (targetValue + dragAmount.x / currentTabWidth * if (isLtr) 1f else -1f)
+                            .fastCoerceIn(0f, (safeTabsCount - 1).toFloat())
                     )
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
@@ -132,10 +137,14 @@ fun LiquidBottomTabs(
                 }
             )
         }
-        LaunchedEffect(selectedTabIndex) {
-            snapshotFlow { selectedTabIndex() }
+        LaunchedEffect(dampedDragAnimation) {
+            snapshotFlow { currentSelectedTabIndex() }
                 .collectLatest { index ->
-                    currentIndex = index
+                    val clamped = index.coerceIn(0, safeTabsCount - 1)
+                    if (currentIndex != clamped) {
+                        currentIndex = clamped
+                        dampedDragAnimation.animateToValue(clamped.toFloat())
+                    }
                 }
         }
         LaunchedEffect(dampedDragAnimation) {
@@ -143,7 +152,9 @@ fun LiquidBottomTabs(
                 .drop(1)
                 .collectLatest { index ->
                     dampedDragAnimation.animateToValue(index.toFloat())
-                    onTabSelected(index)
+                    if (index != currentSelectedTabIndex()) {
+                        currentOnTabSelected(index)
+                    }
                 }
         }
 
@@ -152,8 +163,8 @@ fun LiquidBottomTabs(
                 animationScope = animationScope,
                 position = { size, offset ->
                     Offset(
-                        if (isLtr) (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset
-                        else size.width - (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset,
+                        if (isLtr) (dampedDragAnimation.value + 0.5f) * currentTabWidth + panelOffset
+                        else size.width - (dampedDragAnimation.value + 0.5f) * currentTabWidth + panelOffset,
                         size.height / 2f
                     )
                 }
@@ -171,11 +182,14 @@ fun LiquidBottomTabs(
                     effects = {
                         vibrancy()
                         blur(8f.dp.toPx())
-                        lens(24f.dp.toPx(), 24f.dp.toPx())
+                        if (size.minDimension > 4f) {
+                            val h = minOf(24f.dp.toPx(), size.minDimension / 2.1f)
+                            if (h > 0.5f) lens(h, h)
+                        }
                     },
                     layerBlock = {
                         val progress = dampedDragAnimation.pressProgress
-                        val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, progress)
+                        val scale = if (size.width > 1f) lerp(1f, 1f + 16f.dp.toPx() / size.width, progress) else 1f
                         scaleX = scale
                         scaleY = scale
                     },
@@ -209,10 +223,10 @@ fun LiquidBottomTabs(
                             val progress = dampedDragAnimation.pressProgress
                             vibrancy()
                             blur(8f.dp.toPx())
-                            lens(
-                                24f.dp.toPx() * progress,
-                                24f.dp.toPx() * progress
-                            )
+                            if (progress > 0.01f && size.minDimension > 4f) {
+                                val h = minOf(24f.dp.toPx() * progress, size.minDimension / 2.1f)
+                                if (h > 0.5f) lens(h, h)
+                            }
                         },
                         highlight = {
                             val progress = dampedDragAnimation.pressProgress
@@ -245,11 +259,13 @@ fun LiquidBottomTabs(
                     shape = { RoundedCornerShape(percent = 50) },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
-                        lens(
-                            10f.dp.toPx() * progress,
-                            14f.dp.toPx() * progress,
-                            chromaticAberration = true
-                        )
+                        if (progress > 0.01f && size.minDimension > 4f) {
+                            lens(
+                                (10f.dp.toPx() * progress).coerceAtLeast(0.5f),
+                                (14f.dp.toPx() * progress).coerceAtLeast(1f),
+                                chromaticAberration = true
+                            )
+                        }
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress

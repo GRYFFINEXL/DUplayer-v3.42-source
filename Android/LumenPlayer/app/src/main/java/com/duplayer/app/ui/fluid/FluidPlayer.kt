@@ -166,18 +166,25 @@ fun FluidPlayerScreen(
     LaunchedEffect(item.id, playToken) {
         showControls = true
         panel = null
+        gestureHint = null
+        if (engine.isSessionActive(item, playToken)) {
+            position = engine.getTime()
+            val l = engine.getLength()
+            if (l > 0) duration = l
+            return@LaunchedEffect
+        }
         position = 0L
         duration = item.duration
         speed = playOptions.speed ?: s.defaultSpeed
-        gestureHint = null
-        val resume = if (s.resumePlayback) store.getPosition(item.id) else 0L
+        val resume = if (s.resumePlayback) store.getPosition(item) else 0L
         val start = playOptions.startMs ?: if (resume > 3000) resume else s.skipIntroSec * 1000L
         if (!item.isVideo) engine.detach()
         delay(100)
+        engine.markSessionToken(playToken)
         engine.play(item, start)
         engine.setSpeed(speed)
         if (volume <= 0) volume = 100
-        engine.setVolume(volume)
+        if (!engine.isUsbActive()) engine.setVolume(volume)
         engine.applyAspect(
             playOptions.aspect?.let { AspectMode.from(it) } ?: AspectMode.from(s.aspect)
         )
@@ -186,7 +193,9 @@ fun FluidPlayerScreen(
             engine.retrySoftware()
             toast = str("已强制软解播放", "Software decoding")
         }
-        if (start > 0 && resume > 0) toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        if (start > 0 && (resume > 0 || (playOptions.startMs ?: 0L) > 0L)) {
+            toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        }
     }
 
     LaunchedEffect(es.playing, item.id, playToken) {
@@ -219,11 +228,12 @@ fun FluidPlayerScreen(
 
     LaunchedEffect(toast) { if (toast != null) { delay(2400); toast = null } }
 
-    DisposableEffect(item.id) {
+    DisposableEffect(item.id, item.type) {
         onDispose {
             if (s.resumePlayback) {
-                val t = engine.getTime()
-                if (t > 3000 && (duration <= 0 || t < duration - 3000)) store.setPosition(item.id, t)
+                val t = runCatching { engine.getTime() }.getOrDefault(0L)
+                val realLen = runCatching { engine.getLength() }.getOrDefault(0L)
+                if (t > 3000L && (realLen <= 0L || t < realLen - 3000L)) store.setPosition(item, t)
             }
         }
     }

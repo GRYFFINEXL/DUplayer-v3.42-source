@@ -160,26 +160,31 @@ AAudioOpenResult AAudioExclusiveEngine::open(
         AAudioStream_setBufferSizeInFrames(stream, desiredFrames);
     }
 
-    // 回读校验：绝不能接受比请求更窄的位深（会产生截断/非位完美），宁可失败降级
-    const int32_t requestedBytes = bytesPerSampleForFormat(toAAudioFormat(formatCode));
+    // 回读校验：绝不能接受比请求更窄的位深，也绝不能把整数 PCM 原样送进 FLOAT 流（会产生满幅白噪）
+    const aaudio_format_t reqFmt = toAAudioFormat(formatCode);
+    const bool reqIsFloat = (reqFmt == AAUDIO_FORMAT_PCM_FLOAT);
+    const bool actualIsFloat = (actualFmt == AAUDIO_FORMAT_PCM_FLOAT);
+    const int32_t requestedBytes = bytesPerSampleForFormat(reqFmt);
     const int32_t actualBytes = bytesPerSampleForFormat(actualFmt);
-    if (actualBytes < requestedBytes) {
-        UE_LOGE("AAudio HAL returned narrower format: req=%d bytes, actual=%d bytes; rejecting stream",
-                requestedBytes, actualBytes);
+    if (actualBytes < requestedBytes || reqIsFloat != actualIsFloat) {
+        UE_LOGE("AAudio HAL returned incompatible format: reqFmt=%d(%dB) actualFmt=%d(%dB); rejecting stream",
+                static_cast<int>(reqFmt), requestedBytes, static_cast<int>(actualFmt), actualBytes);
         AAudioStream_close(stream);
         result.status = static_cast<int32_t>(EngineStatus::ERR_UNSUPPORTED_RATE);
         return result;
     }
-    // 若 HAL 返回更宽的容器（如请求 I24_PACKED 实际得到 I32），由 writeBytes 做无损低位补零转换。
+    // 若 HAL 返回更宽的整数容器（如请求 I24_PACKED 实际得到 I32），由 writeBytes 做无损低位补零转换。
+    actualFormatCode_ = fromAAudioFormat(actualFmt);
     actualBytesPerSample_ = actualBytes;
     bytesPerFrame_ = actualBytes * actualCh;
+    closing_.store(false, std::memory_order_release);
 
     stream_ = stream;
 
     result.status = AAUDIO_OK;
     result.actualSampleRate = actualRate;
     result.actualChannelCount = actualCh;
-    result.actualFormatCode = fromAAudioFormat(actualFmt);
+    result.actualFormatCode = actualFormatCode_;
     result.actualSharingMode = static_cast<int32_t>(actualSharing);
     result.actualPerformanceMode = static_cast<int32_t>(actualPerf);
     result.actualDeviceId = actualDevId;
@@ -229,7 +234,22 @@ int32_t AAudioExclusiveEngine::flush() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!stream_) return 0;
     started_ = false;
-    AAudioStream_requestPause(stream_);
+    aaudio_result_t pauseRc = AAudioStream_requestPause(stream_);
+    if (pauseRc == AAUDIO_OK) {
+        aaudio_stream_state_t state = AAudioStream_getState(stream_);
+        aaudio_stream_state_t nextState = state;
+        int guard = 0;
+        while (state != AAUDIO_STREAM_STATE_PAUSED &&
+               state != AAUDIO_STREAM_STATE_STOPPED &&
+               state != AAUDIO_STREAM_STATE_DISCONNECTED &&
+               state != AAUDIO_STREAM_STATE_CLOSED &&
+               guard++ < 4) {
+            if (AAudioStream_waitForStateChange(stream_, state, &nextState, 50'000'000LL) != AAUDIO_OK) {
+                break;
+            }
+            state = nextState;
+        }
+    }
     return AAudioStream_requestFlush(stream_);
 #else
     return -1;
@@ -238,6 +258,16 @@ int32_t AAudioExclusiveEngine::flush() {
 
 void AAudioExclusiveEngine::close() {
 #ifdef __ANDROID__
+    closing_.store(true, std::memory_order_release);
+    // 先尝试 requestStop 唤醒可能阻塞中的 AAudioStream_write，再等待写线程退出后安全关闭流
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stream_) {
+            AAudioStream_requestStop(stream_);
+            started_ = false;
+        }
+    }
+    std::lock_guard<std::mutex> wlock(writeMutex_);
     AAudioStream* toClose = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -246,7 +276,6 @@ void AAudioExclusiveEngine::close() {
         started_ = false;
     }
     if (toClose) {
-        AAudioStream_requestStop(toClose);
         AAudioStream_close(toClose);
         UE_LOGI("AAudio stream closed cleanly");
     }
@@ -256,26 +285,39 @@ void AAudioExclusiveEngine::close() {
 int32_t AAudioExclusiveEngine::writeBytes(const uint8_t* data, int32_t numBytes) {
 #ifdef __ANDROID__
     if (!data || numBytes <= 0) return 0;
-    if (disconnected_.load(std::memory_order_acquire)) {
+    if (closing_.load(std::memory_order_acquire) ||
+        disconnected_.load(std::memory_order_acquire)) {
         return AAUDIO_ERROR_DISCONNECTED;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!stream_ || bytesPerFrame_ <= 0) return AAUDIO_ERROR_DISCONNECTED;
+    std::lock_guard<std::mutex> wlock(writeMutex_);
+    AAudioStream* stream = nullptr;
+    int32_t bytesPerFrame = 0;
+    int32_t reqFormatCode = 0;
+    int32_t actualBps = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stream = stream_;
+        bytesPerFrame = bytesPerFrame_;
+        reqFormatCode = requestedFormatCode_;
+        actualBps = actualBytesPerSample_;
+    }
+    if (!stream || bytesPerFrame <= 0 || closing_.load(std::memory_order_acquire)) {
+        return AAUDIO_ERROR_DISCONNECTED;
+    }
 
-    // 若 HAL 实际授予的容器位深宽于请求（如 I24_PACKED -> I32），做无损左对齐补零转换，
-    // 绝不能让 24-bit 紧凑字节被按 4 字节/样本误读成噪声。
+    // 若 HAL 实际授予的整数容器位深宽于请求（如 I24_PACKED -> I32），做无损左对齐补零转换
     const uint8_t* srcPtr = data;
     int32_t srcBytes = numBytes;
-    const int32_t reqBps = bytesPerSampleForFormat(toAAudioFormat(requestedFormatCode_));
-    if (reqBps > 0 && actualBytesPerSample_ > reqBps) {
+    const int32_t reqBps = bytesPerSampleForFormat(toAAudioFormat(reqFormatCode));
+    if (reqBps > 0 && actualBps > reqBps) {
         const int32_t samples = numBytes / reqBps;
         if (samples <= 0) return 0;
-        const int32_t pad = actualBytesPerSample_ - reqBps;
-        convertScratch_.assign(static_cast<size_t>(samples) * actualBytesPerSample_, 0);
+        const int32_t pad = actualBps - reqBps;
+        convertScratch_.assign(static_cast<size_t>(samples) * actualBps, 0);
         for (int32_t i = 0; i < samples; ++i) {
             std::memcpy(
-                convertScratch_.data() + static_cast<size_t>(i) * actualBytesPerSample_ + pad,
+                convertScratch_.data() + static_cast<size_t>(i) * actualBps + pad,
                 data + static_cast<size_t>(i) * reqBps,
                 static_cast<size_t>(reqBps)
             );
@@ -284,12 +326,12 @@ int32_t AAudioExclusiveEngine::writeBytes(const uint8_t* data, int32_t numBytes)
         srcBytes = static_cast<int32_t>(convertScratch_.size());
     }
 
-    const int32_t frames = srcBytes / bytesPerFrame_;
+    const int32_t frames = srcBytes / bytesPerFrame;
     if (frames <= 0) return 0;
 
-    // 阻塞超时 200ms，防止设备断开时死等
+    // 不持有 mutex_ 执行阻塞写入，pause()/close() 可立即执行 requestPause/requestStop
     const int64_t timeoutNanos = 200'000'000LL;
-    const aaudio_result_t writtenFrames = AAudioStream_write(stream_, srcPtr, frames, timeoutNanos);
+    const aaudio_result_t writtenFrames = AAudioStream_write(stream, srcPtr, frames, timeoutNanos);
     if (writtenFrames < 0) {
         if (writtenFrames == AAUDIO_ERROR_DISCONNECTED) {
             disconnected_.store(true, std::memory_order_release);
@@ -298,10 +340,10 @@ int32_t AAudioExclusiveEngine::writeBytes(const uint8_t* data, int32_t numBytes)
     }
     // 返回消耗的源字节数（按请求格式的字节比例，保持采样帧对齐）
     if (srcPtr != data) {
-        const int32_t channels = bytesPerFrame_ / actualBytesPerSample_;
+        const int32_t channels = bytesPerFrame / actualBps;
         return static_cast<int32_t>(writtenFrames) * channels * reqBps;
     }
-    return static_cast<int32_t>(writtenFrames) * bytesPerFrame_;
+    return static_cast<int32_t>(writtenFrames) * bytesPerFrame;
 #else
     (void)data;
     (void)numBytes;

@@ -220,14 +220,26 @@ fun IosToggle(
     divider: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
-    IosRow(
-        title = title,
-        subtitle = subtitle,
-        onClick = { onChange(!checked) },
-        divider = divider,
-        accessory = {
-            // v3.41：全档位真玻璃开关，回调与取值范围保持原样；降级走纯色半透明
-            val bd = iosControlBackdrop()
+    val bd = iosControlBackdrop()
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clickable { onChange(!checked) }
+            ) {
+                Text(title, fontSize = 14.sp, color = IosLabel)
+                if (subtitle != null) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(subtitle, fontSize = 10.5.sp, color = IosSecondaryLabel, lineHeight = 14.sp)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             if (bd != null) {
                 LiquidToggle(
                     selected = { checked },
@@ -248,7 +260,8 @@ fun IosToggle(
                 )
             }
         }
-    )
+        if (divider) IosSeparatorLine()
+    }
 }
 
 /**
@@ -257,7 +270,7 @@ fun IosToggle(
  */
 @Composable
 fun iosControlBackdrop(): com.duplayer.app.ui.liquidglass.PlatformBackdrop? =
-    if (LocalLiquidGlassEnabled.current && LocalIosGlass.current.tier == GlassTier.FULL)
+    if (LocalLiquidGlassEnabled.current && GlassCapabilities.canRefract(LocalIosGlass.current.tier))
         LocalIosControlBackdrop.current else null
 
 /** 不采样的降级样式：Android 12 只有模糊，其余为纯色半透明，文字对比度不变。 */

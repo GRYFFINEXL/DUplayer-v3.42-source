@@ -173,6 +173,7 @@ private:
     );
 
     std::mutex apiMutex_;
+    std::mutex lifecycleMutex_;
     mutable std::mutex errMutex_;
     std::string lastError_;
 
@@ -222,6 +223,7 @@ private:
     std::vector<uint8_t> convertScratch_;
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> flushRequested_{false};
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> disconnected_{false};
     std::thread ioThread_;

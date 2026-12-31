@@ -36,9 +36,16 @@ public:
         return buffer_.size() - (w - r);
     }
 
+    /** 仅在生产者/消费者均已停止时调用（如 open/close）。 */
     void clear() {
         readPos_.store(0, std::memory_order_relaxed);
         writePos_.store(0, std::memory_order_release);
+    }
+
+    /** 消费者线程安全清零（无锁、无 unsigned underflow，不与生产者 writePos_ 竞争）。 */
+    void discardAllConsumer() {
+        const size_t w = writePos_.load(std::memory_order_acquire);
+        readPos_.store(w, std::memory_order_release);
     }
 
     /** 仅在生产者/消费者均已停止时调用（如 open/切歌阶段）。 */
@@ -51,11 +58,18 @@ public:
     }
 
     size_t write(const uint8_t* data, size_t len) {
+        return writeAligned(data, len, 1);
+    }
+
+    /** 写入按 alignment 对齐的整数帧，防止半帧写入破坏 PCM 样本或 DoP 标记边界。 */
+    size_t writeAligned(const uint8_t* data, size_t len, size_t alignment) {
         if (!data || len == 0) return 0;
+        const size_t align = alignment > 0 ? alignment : 1;
         const size_t w = writePos_.load(std::memory_order_relaxed);
         const size_t r = readPos_.load(std::memory_order_acquire);
         const size_t freeSpace = buffer_.size() - (w - r);
-        const size_t toWrite = len < freeSpace ? len : freeSpace;
+        size_t toWrite = len < freeSpace ? len : freeSpace;
+        toWrite = (toWrite / align) * align;
         if (toWrite == 0) return 0;
 
         const size_t idx = w & mask_;

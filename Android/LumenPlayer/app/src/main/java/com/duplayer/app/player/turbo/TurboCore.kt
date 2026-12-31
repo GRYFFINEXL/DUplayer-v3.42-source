@@ -115,10 +115,11 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
     // ---------------------------------------------------------------- 时钟
 
     private val clockLock = Any()
+    private val audioTrackLock = Any()
     @Volatile private var baseMediaUs = 0L
     @Volatile private var anchorNs = System.nanoTime()
 
-    // 以下音频时钟字段只在 clockLock 内读写；audioTrack 本身可被 UI 线程只读。
+    // 以下音频时钟字段只在 clockLock 内读写；audioTrack 生命周期由 audioTrackLock 保护。
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var audioSampleRate = 0
     private var audioChannels = 0
@@ -262,25 +263,37 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
      * MediaCodec 输出绑定——解决「看起来同一个 Surface，底层窗口其实已换」的黑屏。
      */
     @Suppress("UNUSED_PARAMETER")
-    fun setSurface(surface: Surface?, texture: Boolean, generation: Long = -1L) {
-        if (released) return
+    fun setSurface(
+        surface: Surface?,
+        texture: Boolean,
+        generation: Long = -1L,
+        onDetached: (() -> Unit)? = null
+    ) {
+        if (released) {
+            onDetached?.let { runCatching(it) }
+            return
+        }
         val gen = if (generation > 0L) maxOf(surfaceGen + 1L, generation) else surfaceGen + 1L
         surfaceGen = gen
         surfaceRef = surface
         val valid = surface != null && surface.isValid
         outputSurfaceValid = valid
         commands.offer {
-            if (gen != surfaceGen || released) return@offer
             try {
-                applySurfaceInternal(surface, gen)
-            } catch (t: Throwable) {
-                // Surface 在 configure 期间被系统销毁属于正常生命周期事件：
-                // 只标记输出失效，等下一块有效 Surface 到来时重新绑定，不能当致命错误。
-                if (released || surface == null || !surface.isValid) {
-                    outputSurfaceValid = false
-                    return@offer
+                if (gen != surfaceGen || released) return@offer
+                try {
+                    applySurfaceInternal(surface, gen)
+                } catch (t: Throwable) {
+                    // Surface 在 configure 期间被系统销毁属于正常生命周期事件：
+                    // 只标记输出失效，等下一块有效 Surface 到来时重新绑定，不能当致命错误。
+                    if (released || surface == null || !surface.isValid) {
+                        outputSurfaceValid = false
+                        return@offer
+                    }
+                    fail("Turbo 视频输出切换失败", t)
                 }
-                fail("Turbo 视频输出切换失败", t)
+            } finally {
+                onDetached?.let { runCatching(it) }
             }
         }
     }
@@ -309,7 +322,9 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
                 playing = false
                 audioClockEnabled = false
             }
-            runCatching { audioTrack?.pause() }
+            synchronized(audioTrackLock) {
+                runCatching { audioTrack?.pause() }
+            }
         }
     }
 
@@ -353,16 +368,20 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
                 speed = target
                 resetAudioClockLocked(pos, now)
             }
-            runCatching {
-                audioTrack?.playbackParams = android.media.PlaybackParams()
-                    .setSpeed(target).setPitch(1f)
+            synchronized(audioTrackLock) {
+                runCatching {
+                    audioTrack?.playbackParams = android.media.PlaybackParams()
+                        .setSpeed(target).setPitch(1f)
+                }
             }
         }
     }
 
     fun setVolume(v: Int) {
         volume = v.coerceIn(0, 100)
-        runCatching { audioTrack?.setVolume(volume / 100f) }
+        synchronized(audioTrackLock) {
+            runCatching { audioTrack?.setVolume(volume / 100f) }
+        }
     }
 
     /** 后台 / 纯音频模式：只停视频解码，音频继续走。 */
@@ -502,20 +521,18 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
         try {
             while (running.get()) {
                 try {
-                    val cmd = commands.poll()
+                    val idle = !prepared || (!playing && !renderOnce)
+                    val cmd = if (idle) {
+                        commands.poll(50L, TimeUnit.MILLISECONDS)
+                    } else {
+                        commands.poll()
+                    }
                     if (cmd != null) {
                         cmd()
                         continue
                     }
                     if (released) break
-                    if (!prepared) {
-                        Thread.sleep(5)
-                        continue
-                    }
-                    if (!playing && !renderOnce) {
-                        Thread.sleep(5)
-                        continue
-                    }
+                    if (idle) continue
                     if (!step()) Thread.sleep(2)
                 } catch (t: Throwable) {
                     // 某些 4K Main10 硬解会在首个关键帧异步报 CodecException。
@@ -676,8 +693,13 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
             val mime = aFormat!!.getString(MediaFormat.KEY_MIME)
                 ?: return false
             val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(aFormat, null, null, 0)
-            codec.start()
+            try {
+                codec.configure(aFormat, null, null, 0)
+                codec.start()
+            } catch (t: Throwable) {
+                runCatching { codec.release() }
+                throw t
+            }
             aCodec = codec
         }
 
@@ -1066,10 +1088,12 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
         outputSurfaceValid = false
         surfaceRef = null
 
-        runCatching { audioTrack?.pause() }
-        runCatching { audioTrack?.flush() }
-        runCatching { audioTrack?.release() }
-        audioTrack = null
+        synchronized(audioTrackLock) {
+            runCatching { audioTrack?.pause() }
+            runCatching { audioTrack?.flush() }
+            runCatching { audioTrack?.release() }
+            audioTrack = null
+        }
         audioSampleRate = 0
         audioChannels = 0
 
@@ -1547,41 +1571,43 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
         val index = codec.dequeueInputBuffer(0)
         if (index < 0) return false
         val buf = codec.getInputBuffer(index) ?: return false
-        buf.clear()
-        val sampleSize = ex.sampleSize
-        if (sampleSize > buf.capacity()) {
-            throw IOException("audio sample ${sampleSize}B > input ${buf.capacity()}B")
-        }
-        val size = ex.readSampleData(buf, 0)
-        if (size < 0) {
-            codec.queueInputBuffer(
-                index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
-            )
-            audioInputDone = true
-            return true
-        }
-        val rawPts = ex.sampleTime
-        val ptsUs = rawPts + fragmentBaseUs
-        if (ptsUs < 0) {
-            // 少数容器/音轨在边界处会给出 -1：跳过该样本继续，绝不能因为一个坏时间戳
-            // 把整条音频（以及整个 Turbo 会话）打死 —— 那正是「有画面没声音」的来源之一。
-            badAudioPts++
-            if (badAudioPts <= 3) {
-                Log.w(TAG, "audio pts<0: raw=$rawPts size=$size skip#${badAudioPts}")
+
+        while (true) {
+            buf.clear()
+            val sampleSize = ex.sampleSize
+            if (sampleSize > buf.capacity()) {
+                throw IOException("audio sample ${sampleSize}B > input ${buf.capacity()}B")
             }
-            if (badAudioPts > 200) {
-                codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            val size = ex.readSampleData(buf, 0)
+            if (size < 0) {
+                codec.queueInputBuffer(
+                    index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                )
                 audioInputDone = true
-            } else {
-                codec.queueInputBuffer(index, 0, 0, 0, 0)
+                return true
             }
+            val rawPts = ex.sampleTime
+            if (rawPts == -1L) {
+                // 无效时间戳样本：在同一输入槽原地跳过并读取下一帧，绝不向解码器喂 size=0/pts=0 的空包
+                badAudioPts++
+                if (badAudioPts <= 3) {
+                    Log.w(TAG, "audio pts=-1: size=$size skip#${badAudioPts}")
+                }
+                ex.advance()
+                if (badAudioPts > 200) {
+                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    audioInputDone = true
+                    return true
+                }
+                continue
+            }
+            val ptsUs = (rawPts + fragmentBaseUs).coerceAtLeast(0L)
+            badAudioPts = 0
+            codec.queueInputBuffer(index, 0, size, ptsUs, 0)
+            if (vFormat == null) lastAudioPtsUs = ptsUs
             ex.advance()
             return true
         }
-        codec.queueInputBuffer(index, 0, size, ptsUs, 0)
-        if (vFormat == null) lastAudioPtsUs = ptsUs
-        ex.advance()
-        return true
     }
 
     private fun drainAudio(): Boolean {
@@ -1757,8 +1783,10 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
         val mediaUs = currentMediaUs()
         runCatching { audioTrack?.pause() }
         runCatching { audioTrack?.flush() }
-        runCatching { audioTrack?.release() }
-        audioTrack = null
+        synchronized(audioTrackLock) {
+            runCatching { audioTrack?.release() }
+            audioTrack = null
+        }
 
         val declaredMask = runCatching {
             if (format.containsKey(MediaFormat.KEY_CHANNEL_MASK)) {
@@ -1803,12 +1831,14 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
         audioChannels = channels
         audioPcmEncoding = encoding
         lastPcmFormat = format
-        audioTrack = track
-        track.setVolume(volume / 100f)
-        if (speed != 1f) {
-            runCatching {
-                track.playbackParams = android.media.PlaybackParams()
-                    .setSpeed(speed).setPitch(1f)
+        synchronized(audioTrackLock) {
+            audioTrack = track
+            track.setVolume(volume / 100f)
+            if (speed != 1f) {
+                runCatching {
+                    track.playbackParams = android.media.PlaybackParams()
+                        .setSpeed(speed).setPitch(1f)
+                }
             }
         }
         val now = System.nanoTime()
@@ -1817,7 +1847,7 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
             anchorNs = now
             resetAudioClockLocked(mediaUs, now)
         }
-        if (playing) runCatching { track.play() }
+        if (playing) synchronized(audioTrackLock) { runCatching { track.play() } }
     }
 
     private fun channelMaskFor(channels: Int): Int = when (channels) {
@@ -1841,9 +1871,15 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
                 .onFailure { Log.w(TAG, "startAudio: rebuild failed ${it.javaClass.simpleName}") }
             track = audioTrack ?: return
         }
-        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-            runCatching { track.play() }
-            runCatching { track.setVolume(volume / 100f) }
+        val startedNow = synchronized(audioTrackLock) {
+            val active = audioTrack ?: return@synchronized false
+            if (active.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                runCatching { active.play() }
+                runCatching { active.setVolume(volume / 100f) }
+                true
+            } else false
+        }
+        if (startedNow) {
             val now = System.nanoTime()
             synchronized(clockLock) {
                 resetAudioClockLocked(currentMediaUs(), now)
@@ -1865,13 +1901,15 @@ private const val PREPARE_TIMEOUT_MS = 3_500L
                 clampUs(baseMediaUs)
             }
 
-            val track = audioTrack
-            if (!playing || track == null || !audioClockEnabled ||
+            if (!playing || !audioClockEnabled ||
                 audioSampleRate <= 0 || audioEos
             ) return systemUs
 
-            val head = runCatching { track.playbackHeadPosition.toLong() }
-                .getOrDefault(0L)
+            val head = synchronized(audioTrackLock) {
+                val track = audioTrack ?: return@synchronized -1L
+                runCatching { track.playbackHeadPosition.toLong() }.getOrDefault(0L)
+            }
+            if (head < 0L) return systemUs
             if (head != lastAudioHead) {
                 lastAudioHead = head
                 lastHeadMoveNs = now

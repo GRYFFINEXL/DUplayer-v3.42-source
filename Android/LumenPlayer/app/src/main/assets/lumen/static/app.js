@@ -154,6 +154,8 @@
     proxyMeta: $('proxyMeta'), proxyTestBtn: $('proxyTestBtn'), proxySaveBtn: $('proxySaveBtn'),
     proxyTestReport: $('proxyTestReport'), biliLoginBtn: $('biliLoginBtn'), biliLoginBtn2: $('biliLoginBtn2'),
     biliLogoutBtn: $('biliLogoutBtn'), biliStatus: $('biliStatus'),
+    cookieSiteSelect: $('cookieSiteSelect'), cookieValueInput: $('cookieValueInput'),
+    cookieSaveBtn: $('cookieSaveBtn'), cookieClearBtn: $('cookieClearBtn'), cookieVaultMeta: $('cookieVaultMeta'),
     toast: $('toast'),
   };
 
@@ -302,6 +304,56 @@
       els.proxyMeta.textContent = (eff ? `当前生效：${eff} · ${sys}` : sys) + sel;
     }
     renderBiliStatus(d.bilibili);
+    renderCookieStatus(d.cookies_sites || [], d.cookies_disclosure);
+  }
+
+  function renderCookieStatus(sites, disclosure) {
+    if (!els.cookieVaultMeta) return;
+    const list = Array.isArray(sites) ? sites.filter(Boolean) : [];
+    const prefix = list.length ? `已配置本机加密 Cookies：${list.join(' / ')}` : '尚未配置站点 Cookies';
+    els.cookieVaultMeta.textContent = disclosure ? `${prefix} · ${disclosure}` : prefix;
+  }
+
+  async function saveSiteCookies() {
+    const site = els.cookieSiteSelect ? els.cookieSiteSelect.value : 'youtube.com';
+    const cookies = els.cookieValueInput ? els.cookieValueInput.value.trim() : '';
+    if (!cookies) {
+      toast('请先粘贴该站点的 Cookie 头，或点「清除」移除已保存凭证', 3200);
+      return;
+    }
+    if (els.cookieSaveBtn) els.cookieSaveBtn.disabled = true;
+    try {
+      const res = await fetch('/api/cookies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ site, cookies }),
+      });
+      const d = await res.json();
+      if (!res.ok || d.ok === false) {
+        toast((d.error && d.error.message) || '保存站点 Cookies 失败', 3600);
+      } else {
+        if (els.cookieValueInput) els.cookieValueInput.value = '';
+        renderCookieStatus(d.sites || [], d.disclosure);
+        toast(d.message || `已加密保存 ${site} 的 Cookies`, 3200);
+      }
+    } catch (_) {
+      toast('保存站点 Cookies 失败，请稍后重试', 3000);
+    } finally { if (els.cookieSaveBtn) els.cookieSaveBtn.disabled = false; }
+  }
+
+  async function clearSiteCookies() {
+    const site = els.cookieSiteSelect ? els.cookieSiteSelect.value : '';
+    if (els.cookieClearBtn) els.cookieClearBtn.disabled = true;
+    try {
+      const url = site ? `/api/cookies?site=${encodeURIComponent(site)}` : '/api/cookies';
+      const res = await fetch(url, { method: 'DELETE', cache: 'no-store' });
+      const d = await res.json();
+      if (els.cookieValueInput) els.cookieValueInput.value = '';
+      renderCookieStatus(d.sites || [], d.disclosure);
+      toast(d.message || '已清除站点 Cookies', 3000);
+    } catch (_) {
+      toast('清除失败，请稍后重试', 2800);
+    } finally { if (els.cookieClearBtn) els.cookieClearBtn.disabled = false; }
   }
 
   // v3.35：B 站登录态（本机 Keystore 加密保存，登录一次后续解析自动复用）
@@ -1228,10 +1280,13 @@
     }, PARSE_TIMEOUT_MS);
 
     try {
+      const parseBody = { url };
+      if (part) parseBody.part = part;
+      if (options.force) parseBody.force = true;
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(part ? { url, part } : { url }),
+        body: JSON.stringify(parseBody),
         signal: controller.signal,
         cache: 'no-store',
       });
@@ -1339,11 +1394,6 @@
     }
     if ((data.kind === 'gallery' || data.kind === 'mixed') && data.gallery && data.gallery.length > 0) {
       initGallery(data);
-      if (data.kind === 'mixed' && data.variants && data.variants.length) {
-        // 混合内容同时保留视频档位选择；不因「有图」或「有一个视频」丢掉另一类
-        els.stageHud.hidden = false;
-        els.stageControls.hidden = false;
-      }
       return;
     }
     const first = data.variants && data.variants[0];
@@ -1686,10 +1736,12 @@
     const next = (state.session.variants || []).find((v) => v.id === variantId);
     if (!next) return;
     if (state.variant && state.variant.id === variantId && state.mode !== 'error') return;
-    const v = els.video;
-    let current = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    if (state.mode === 'gallery') teardownGallery();
+    let current = currentPlaybackTime();
     if (state.mode === 'error') current = state.resumeTime || 0;
-    const wasPlaying = state.mode === 'error' ? true : (!v.paused && !v.ended) || state.mode === 'playing' || state.mode === 'loading';
+    const wasPlaying = state.mode === 'error' || state.mode === 'gallery'
+      ? true
+      : isCurrentPlaying() || state.mode === 'playing' || state.mode === 'loading';
     activateVariant(next, { autoplay: wasPlaying, preserveTime: current > 0.2 ? current : null });
     revealControls(true);
   }
@@ -2054,8 +2106,8 @@
     const kind = String(variant.kind || '');
     const vMime = variant.mime || (kind === 'dash' ? 'application/dash+xml'
       : (kind === 'hls' ? 'application/x-mpegURL' : 'video/mp4'));
-    let aMime = 'audio/mp4';
-    if (variant.audio_url && /webm|opus/i.test(String(variant.acodec || ''))) aMime = 'audio/webm';
+    let aMime = variant.audio_mime || 'audio/mp4';
+    if (!variant.audio_mime && variant.audio_url && /webm|opus/i.test(String(variant.acodec || ''))) aMime = 'audio/webm';
     try {
       api.setMuted(!!els.video.muted);
       api.play(
@@ -2327,7 +2379,7 @@
       toast('请先粘贴一条视频链接');
       return;
     }
-    startParse(url, { part: state.currentPart });
+    startParse(url, { part: state.currentPart, force: true });
   }
 
   // --------------------------------------------------------------- video events
@@ -2692,6 +2744,8 @@
     if (els.biliLoginBtn) els.biliLoginBtn.addEventListener('click', openBiliLogin);
     if (els.biliLoginBtn2) els.biliLoginBtn2.addEventListener('click', openBiliLogin);
     if (els.biliLogoutBtn) els.biliLogoutBtn.addEventListener('click', logoutBili);
+    if (els.cookieSaveBtn) els.cookieSaveBtn.addEventListener('click', saveSiteCookies);
+    if (els.cookieClearBtn) els.cookieClearBtn.addEventListener('click', clearSiteCookies);
     if (els.githubBtn) els.githubBtn.addEventListener('click', () => {
       const b = nativeBridge();
       if (b && typeof b.openGithub === 'function') {

@@ -45,6 +45,17 @@ public:
         for (size_t i = 0; i < bytes; ++i) dst[i] = 0x69;
     }
 
+    /**
+     * 填充 DoP v1.1 静音帧（0x69 载荷 + 交替 0x05/0xFA 标记），防止暂停或欠载时 DAC 脱锁爆音。
+     */
+    static void fillDoPSilence(
+        uint8_t* dst,
+        size_t bytes,
+        uint32_t channels,
+        uint32_t subslotSize,
+        int& markerToggle
+    );
+
     static uint8_t reverseBits(uint8_t b);
 
 private:

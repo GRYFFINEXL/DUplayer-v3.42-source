@@ -5,6 +5,7 @@ namespace usb_exclusive {
 
 namespace {
 
+constexpr uint8_t DT_CONFIG = 0x02;
 constexpr uint8_t DT_INTERFACE = 0x04;
 constexpr uint8_t DT_ENDPOINT = 0x05;
 constexpr uint8_t DT_CS_INTERFACE = 0x24;
@@ -33,6 +34,8 @@ constexpr uint32_t UAC2_FORMAT_RAW_DATA = (1u << 31);
 
 constexpr uint8_t USB_DIR_IN = 0x80;
 constexpr uint8_t USB_ENDPOINT_XFER_ISOC = 0x01;
+constexpr uint8_t USB_ENDPOINT_USAGE_MASK = 0x30;
+constexpr uint8_t USB_ENDPOINT_USAGE_FEEDBACK = 0x10;
 
 } // namespace
 
@@ -42,6 +45,7 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
 
     bool inAudioControl = false;
     bool inAudioStreaming = false;
+    int configCount = 0;
     uint8_t currentIface = 0;
     uint8_t currentAlt = 0;
     uint8_t currentProto = 0;
@@ -49,7 +53,11 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
     bool curAltValid = false;
 
     auto flushCurrentAlt = [&]() {
-        if (curAltValid && curAlt.epOutAddress != 0 && (curAlt.isPcm || curAlt.isRawDsd)) {
+        if (curAltValid &&
+            curAlt.epOutAddress != 0 &&
+            curAlt.channels > 0 &&
+            curAlt.subslotSize > 0 &&
+            (curAlt.isPcm || curAlt.isRawDsd)) {
             if (curAlt.clockSourceId == 0 && curAlt.uacVersion == 2) {
                 curAlt.clockSourceId = out.defaultClockSourceId();
             }
@@ -65,7 +73,14 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
         const uint8_t descType = raw[pos + 1];
         if (descLen < 2 || pos + descLen > len) break;
 
-        if (descType == DT_INTERFACE && descLen >= 9) {
+        if (descType == DT_CONFIG && descLen >= 9) {
+            if (configCount >= 1) {
+                // 只解析当前激活的首个 Configuration，避免多配置描述符串台污染接口与端点
+                flushCurrentAlt();
+                break;
+            }
+            configCount++;
+        } else if (descType == DT_INTERFACE && descLen >= 9) {
             flushCurrentAlt();
 
             currentIface = raw[pos + 2];
@@ -102,15 +117,15 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
                     fu.uacVersion = (currentProto == UAC_PROTO_V2) ? 2 : 1;
 
                     if (fu.uacVersion == 2 && descLen >= 10) {
-                        // UAC2: bmaControls are 4 bytes per element starting at offset 5
-                        // bits [1:0] = Mute, bits [3:2] = Volume (0x03 = RW)
+                        // UAC2 规范 §4.7.2.8: bmaControls 每项 4 字节，2-bit 字段:
+                        // 0b00=不存在, 0b01=只读, 0b11=可读写(RW)。只有 0b11 才可写音量/静音！
                         const uint32_t masterCtrl = read_u32_le(raw + pos + 5);
-                        fu.supportsMasterMute = (masterCtrl & 0x03u) != 0;
-                        fu.supportsMasterVolume = ((masterCtrl >> 2) & 0x03u) != 0;
+                        fu.supportsMasterMute = (masterCtrl & 0x03u) == 0x03u;
+                        fu.supportsMasterVolume = ((masterCtrl >> 2) & 0x03u) == 0x03u;
                         if (descLen >= 14) {
                             const uint32_t ch1Ctrl = read_u32_le(raw + pos + 9);
-                            fu.supportsChannelMute = (ch1Ctrl & 0x03u) != 0;
-                            fu.supportsChannelVolume = ((ch1Ctrl >> 2) & 0x03u) != 0;
+                            fu.supportsChannelMute = (ch1Ctrl & 0x03u) == 0x03u;
+                            fu.supportsChannelVolume = ((ch1Ctrl >> 2) & 0x03u) == 0x03u;
                         }
                     } else if (fu.uacVersion == 1 && descLen >= 7) {
                         // UAC1: bControlSize at offset 5, bmaControls start at offset 6
@@ -172,7 +187,10 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
         } else if (descType == DT_ENDPOINT && inAudioStreaming && curAltValid && descLen >= 7) {
             const uint8_t epAddr = raw[pos + 2];
             const uint8_t epAttr = raw[pos + 3];
-            const uint16_t maxPkt = static_cast<uint16_t>(read_u16_le(raw + pos + 4) & 0x07FFu);
+            const uint16_t rawMaxPkt = read_u16_le(raw + pos + 4);
+            const uint16_t basePkt = static_cast<uint16_t>(rawMaxPkt & 0x07FFu);
+            const uint16_t mult = static_cast<uint16_t>(((rawMaxPkt >> 11) & 0x03u) + 1u);
+            const uint16_t maxPkt = static_cast<uint16_t>(basePkt * mult);
             const uint8_t interval = raw[pos + 6];
             const uint8_t xferType = epAttr & 0x03;
 
@@ -184,10 +202,16 @@ bool parseUacDescriptors(const uint8_t* raw, size_t len, UacDeviceTopology& out)
                     curAlt.epOutMaxPacketSize = maxPkt;
                     curAlt.epOutInterval = interval > 0 ? interval : 1;
                 } else {
-                    // Explicit Async Feedback IN endpoint
-                    curAlt.epFeedbackAddress = epAddr;
-                    curAlt.epFeedbackMaxPacketSize = static_cast<uint8_t>(maxPkt & 0xFF);
-                    curAlt.epFeedbackInterval = interval > 0 ? interval : 1;
+                    // Explicit Async Feedback IN endpoint: 检查 bmAttributes bits[5:4] == 0x10，
+                    // 避免把带麦小尾巴的普通录音 Iso IN 端点误判为异步反馈端点
+                    const uint8_t usage = epAttr & USB_ENDPOINT_USAGE_MASK;
+                    const bool isExplicitFeedback = (usage == USB_ENDPOINT_USAGE_FEEDBACK) ||
+                        (curAlt.uacVersion == 1 && usage == 0 && basePkt >= 3 && basePkt <= 4);
+                    if (isExplicitFeedback) {
+                        curAlt.epFeedbackAddress = epAddr;
+                        curAlt.epFeedbackMaxPacketSize = static_cast<uint8_t>(basePkt & 0xFF);
+                        curAlt.epFeedbackInterval = interval > 0 ? interval : 1;
+                    }
                 }
             }
         } else if (descType == DT_CS_ENDPOINT && inAudioStreaming && curAltValid) {

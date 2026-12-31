@@ -122,7 +122,7 @@ fun OnlineVideoScreen(uiStyle: Int, port: Int, onBack: () -> Unit) {
     var nativeFullscreen by remember { mutableStateOf(false) }
     val immersiveOn = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val savedOrientation = remember { intArrayOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
-    val mainFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+    val mainFailed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
     // v3.34：Media3 原生播放层（单一播放器承载视频 + 分离音轨），随页面生命周期释放
     val media3 = remember(ctx) { com.duplayer.app.player.LumenMedia3(ctx) }
@@ -514,12 +514,15 @@ fun OnlineVideoScreen(uiStyle: Int, port: Int, onBack: () -> Unit) {
             }
         }
 
-        // Box 内给 AndroidView 明确的 fillMaxSize 约束，避免 Column 测量竞争
+        // Box 内给 AndroidView 明确的 fillMaxSize 约束，避免 Column 测量竞争；
+        // key(webEpoch) 保证 WebView 渲染进程崩溃重建后 AndroidView 真正挂入新实例。
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(
-                factory = { web },
-                modifier = Modifier.fillMaxSize()
-            )
+            androidx.compose.runtime.key(webEpoch) {
+                AndroidView(
+                    factory = { web },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             when (pageState) {
                 "loading" -> Box(
@@ -665,6 +668,14 @@ fun OnlineVideoScreen(uiStyle: Int, port: Int, onBack: () -> Unit) {
                                 }
                             }
                             loadUrl("https://passport.bilibili.com/login")
+                        }
+                    },
+                    onRelease = { wv ->
+                        runCatching {
+                            wv.stopLoading()
+                            wv.webViewClient = WebViewClient()
+                            wv.loadUrl("about:blank")
+                            wv.destroy()
                         }
                     }
                 )

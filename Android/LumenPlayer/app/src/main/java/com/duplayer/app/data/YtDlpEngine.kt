@@ -123,11 +123,7 @@ object YtDlpEngine {
                     }
                     val bundledVer = readZipVersion(tmp)
                     if (bundledVer != null) {
-                        if (file.exists()) file.delete()
-                        if (!tmp.renameTo(file)) {
-                            tmp.copyTo(file, overwrite = true)
-                            tmp.delete()
-                        }
+                        atomicReplace(tmp, file)
                         currentVer = bundledVer
                         Log.i(TAG, "upgraded stale yt-dlp binary to bundled $bundledVer")
                     } else {
@@ -202,27 +198,35 @@ object YtDlpEngine {
         }
     }
 
-    /** 用 APK 内置的 res/raw/ytdlp 覆盖运行时文件（修复被更新损坏的 zipapp）。 */
+    private fun atomicReplace(src: File, dst: File) {
+        try {
+            java.nio.file.Files.move(
+                src.toPath(), dst.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: Throwable) {
+            if (!src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                runCatching { src.delete() }
+            }
+        }
+    }
+
+    /** 用 APK 内置的 res/raw/ytdlp 原子覆盖运行时文件（修复被更新损坏的 zipapp）。 */
     private fun repairFromBundled(ctx: Context): Boolean = synchronized(repairLock) {
         try {
             val app = ctx.applicationContext
             val file = binaryFile(app)
             file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.repair")
+            val tmp = File(file.parentFile, "${file.name}.repair.${System.nanoTime()}")
             runCatching { tmp.delete() }
             app.resources.openRawResource(R.raw.ytdlp).use { input ->
                 tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
             }
             val ver = readZipVersion(tmp)
             if (ver == null) { runCatching { tmp.delete() }; return false }
-            if (file.exists() && !file.delete()) {
-                runCatching { tmp.delete() }
-                return false
-            }
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                runCatching { tmp.delete() }
-            }
+            atomicReplace(tmp, file)
             versionCache = ver
             Log.w(TAG, "repaired yt-dlp runtime from bundled $ver")
             true
@@ -276,6 +280,19 @@ object YtDlpEngine {
             Regex("""__version__\s*=\s*['"]([^'"]+)['"]""").find(text)?.groupValues?.getOrNull(1)
         }
     }.getOrNull()
+
+    /** 与更新器写锁互斥的读锁封装（供解析与代理探测共用）。 */
+    fun <T> withReadLock(block: () -> T): T = rw.read { block() }
+
+    /** 复用统一守护线程调度 yt-dlp 进程超时销毁，避免每次新建线程池。 */
+    fun scheduleKill(
+        processId: String,
+        timeoutMs: Long,
+        onTimeout: (() -> Unit)? = null
+    ): java.util.concurrent.ScheduledFuture<*> = watchdog.schedule({
+        onTimeout?.invoke()
+        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+    }, timeoutMs.coerceAtLeast(1_000L), TimeUnit.MILLISECONDS)
 
     /** 更新器写锁：等所有正在运行的解析进程结束后，原子替换 yt-dlp 文件。 */
     fun <T> withWriteLock(block: () -> T): T = rw.write { block() }
@@ -447,7 +464,8 @@ object YtDlpEngine {
     private fun isTerminalError(t: Throwable): Boolean {
         val code = (t as? LumenExtractors.ExtractException)?.code ?: return false
         return code == "DRM_PROTECTED" || code == "LOGIN_REQUIRED" || code == "VIDEO_UNAVAILABLE" ||
-            code == "NOT_SINGLE_POST" || code == "BAD_INPUT" || code == "UNSUPPORTED_SITE"
+            code == "NOT_SINGLE_POST" || code == "BAD_INPUT" || code == "UNSUPPORTED_SITE" ||
+            code == "NO_VIDEO_IN_POST"
     }
 
     /** 合并多次提取 pass（不是替换），并在此完成 Range 探测校验与统一排序。 */
@@ -505,7 +523,7 @@ object YtDlpEngine {
      *  - YouTube 客户端名从当前安装版本的 INNERTUBE_CLIENTS 实际集合生成，
      *    tv_embedded / android_sdkless 等已移除名称永远不会出现；
      *  - --no-check-certificates 只在明确检测到 SSL/证书错误时追加，不再 blanket；
-     *  - 默认不 --force-ipv4，仅在显式检测到 IPv4 失败时由 execOnce 追加。
+     *  - 默认不 --force-ipv4，仅在显式检测到 IPv6/网络不可达失败时追加。
      */
     internal fun buildFallbackOptionChain(
         host: String,
@@ -513,11 +531,13 @@ object YtDlpEngine {
         proxyActive: Boolean,
         ctx: Context? = null
     ): List<List<Pair<String, String?>>> {
-        val msg = (err.message ?: "").lowercase()
+        val rawDetail = (err as? LumenExtractors.ExtractException)?.rawDetail.orEmpty()
+        val msg = "$rawDetail ${err.message.orEmpty()}".lowercase()
         val code = (err as? LumenExtractors.ExtractException)?.code ?: ""
-        if (code == "DRM_PROTECTED" || code == "UNSUPPORTED_SITE" || code == "VIDEO_UNAVAILABLE") return emptyList()
+        if (code == "DRM_PROTECTED" || code == "UNSUPPORTED_SITE" ||
+            code == "VIDEO_UNAVAILABLE" || code == "NO_VIDEO_IN_POST") return emptyList()
         val explicitSslErr = msg.contains("ssl") || msg.contains("certificate") || msg.contains("handshake")
-        val explicitIpv4Err = msg.contains("network is unreachable") || msg.contains("ipv6")
+        val explicitIpv4Err = msg.contains("network is unreachable") || msg.contains("ipv6") || msg.contains("enetunreach")
         fun cert(list: MutableList<Pair<String, String?>>) {
             if (explicitSslErr) list += ("--no-check-certificates" to null)
             if (explicitIpv4Err) list += ("--force-ipv4" to null)
@@ -551,9 +571,14 @@ object YtDlpEngine {
                 add("--add-header" to "Referer:https://www.instagram.com/")
                 cert(this)
             })
-            explicitSslErr -> listOf(buildList { cert(this) })
+            explicitSslErr || explicitIpv4Err -> listOf(buildList { cert(this) })
             else -> emptyList()
         }
+    }
+
+    internal fun isYoutubeSingleVideoUrl(url: String, host: String): Boolean {
+        if (!isYoutubeHost(host)) return false
+        return FallbackExtractors.youtubeVideoId(url) != null
     }
 
     private fun writeCookieFile(ctx: Context, host: String): File? {
@@ -599,12 +624,13 @@ object YtDlpEngine {
         val forceIpv4 = NetworkProxy.isForceIpv4(ctx) && !proxyIsIpv6
         val host = LumenExtractors.hostOf(target)
         val cookieFile = writeCookieFile(ctx, host)
+        val singleYoutubeVideo = isYoutubeSingleVideoUrl(target, host)
         val request = YoutubeDLRequest(target).apply {
             addOption("--dump-single-json")
-            // 移除 --no-playlist / --playlist-items 1，保留完整 entries；
-            // 递归展开后取前 30 条，单帖守卫拒绝主页/话题/大合集。
-            addOption("--playlist-end", "30")
-            addOption("--no-warnings")
+            // YouTube 单视频链接常附带 &list=...，必须加 --no-playlist 避免误拉整张播放列表；
+            // 其它平台保留多图/轮播 entries（最多 30 条）。
+            if (singleYoutubeVideo) addOption("--no-playlist")
+            else addOption("--playlist-end", "30")
             addOption("--no-progress")
             addOption("--skip-download")
             addOption("--geo-bypass")
@@ -613,7 +639,8 @@ object YtDlpEngine {
             addOption("--extractor-retries", "2")
             addOption("--fragment-retries", "2")
             if (forceIpv4) addOption("--force-ipv4")
-            if (proxyArg != null) addOption("--proxy", proxyArg)
+            // 直连/TUN 显式传 --proxy ""，防止继承残留 HTTP_PROXY/ALL_PROXY 环境变量
+            addOption("--proxy", proxyArg ?: "")
             if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
             extraOptions.forEach { (k, v) ->
                 if (v == null) addOption(k) else addOption(k, v)
@@ -630,6 +657,9 @@ object YtDlpEngine {
             val response = YoutubeDL.getInstance().execute(request, processId)
             val raw = response.out.trim()
             val errText = response.err.trim()
+            if (errText.isNotBlank()) {
+                Log.d(TAG, "yt-dlp stderr (${host}): ${cleanError(errText).take(400)}")
+            }
             val json = extractJsonObject(raw)
                 ?: throw mapFailure(errText.ifBlank { "yt-dlp 没有返回可解析的视频信息" })
             val result = parseInfo(json, rawUrl)
@@ -653,7 +683,8 @@ object YtDlpEngine {
                     "UPSTREAM_TIMEOUT",
                     "yt-dlp 解析超时（${timeoutSec} 秒）",
                     "站点或代理响应太慢；请在「代理设置」测试连通性后重试。",
-                    504
+                    504,
+                    rawDetail = "timeout after ${timeoutSec}s"
                 )
             }
             if (t is InterruptedException) Thread.currentThread().interrupt()
@@ -837,16 +868,17 @@ object YtDlpEngine {
         return bestUrl
     }
 
-    private fun cleanError(raw: String): String = raw
+    internal fun cleanError(raw: String): String = raw
         .replace(Regex("\u001B\\[[;\\d]*[ -/]*[@-~]"), "")
-        .replace(Regex("""https?://\S+"""), "<link>")
+        .replace(Regex("""(?i)(?:https?|socks[45]h?)://\S+"""), "<link>")
         .replace(Regex("""\s+"""), " ")
         .trim()
 
-    private fun mapFailure(raw: String): LumenExtractors.ExtractException {
+    internal fun mapFailure(raw: String): LumenExtractors.ExtractException {
         val text = cleanError(raw)
         val low = text.lowercase()
-        Log.w(TAG, "yt-dlp raw error: ${text.take(1500)}")
+        val detail = text.take(500)
+        runCatching { Log.w(TAG, "yt-dlp raw error: ${text.take(1500)}") }
         val firstError = text.lines().firstOrNull { it.contains("error", true) }?.trim()
             ?.removePrefix("ERROR:")?.trim()
             ?: text.take(160)
@@ -856,7 +888,7 @@ object YtDlpEngine {
                     "ENGINE_BROKEN",
                     "yt-dlp 运行组件异常",
                     "已尝试自动用内置版本修复；若仍失败请重新安装最新 APK。",
-                    500
+                    500, detail
                 )
             low.contains("proxy") && (low.contains("unable to connect") || low.contains("refused") ||
                 low.contains("cannot connect") || low.contains("failed") || low.contains("tunnel")) ->
@@ -864,15 +896,15 @@ object YtDlpEngine {
                     "PROXY_ERROR",
                     "无法连接到代理服务器",
                     "请检查「代理设置」中的地址与端口，确认代理软件已开启并点击「测试连通性」。",
-                    502
+                    502, detail
                 )
             (low.contains("sign in to confirm") && !low.contains("your age")) ||
                 low.contains("not a bot") ->
                 LumenExtractors.ExtractException(
                     "YOUTUBE_BOT_CHECK",
                     "YouTube 要求先完成人机验证",
-                    "当前代理节点 IP 被 YouTube 触发风控。请切换其他地区/住宅代理节点后重试。",
-                    403
+                    "当前代理节点 IP 被 YouTube 触发风控。请切换其他地区/住宅代理节点，或在代理设置中配置可选站点 Cookies 后重试。",
+                    403, detail
                 )
             low.contains("login required") || low.contains("sign in") ||
                 low.contains("private video") || low.contains("you need to log in") ||
@@ -880,15 +912,15 @@ object YtDlpEngine {
                 LumenExtractors.ExtractException(
                     "LOGIN_REQUIRED",
                     "该内容需要登录后才能查看",
-                    "仅支持公开内容；请在浏览器确认该链接未设为私密，或换一个公开链接。",
-                    403
+                    "仅支持公开内容或你本人账号有权访问的内容；可在「代理设置」配置可选站点 Cookies，或换一个公开链接。",
+                    403, detail
                 )
             low.contains("drm") ->
                 LumenExtractors.ExtractException(
                     "DRM_PROTECTED",
                     "视频受 DRM 保护，无法在线播放",
                     "换一个没有 DRM 限制的公开片源。",
-                    403
+                    403, detail
                 )
             low.contains("not available in your country") || low.contains("geo restricted") ||
                 low.contains("geo-restricted") ->
@@ -896,14 +928,21 @@ object YtDlpEngine {
                     "GEO_BLOCKED",
                     "该内容有地区限制",
                     "当前网络/代理所在地区无法访问，请切换代理地区或换一个片源。",
-                    403
+                    403, detail
                 )
             low.contains("unsupported url") ->
                 LumenExtractors.ExtractException(
                     "UNSUPPORTED_SITE",
                     "yt-dlp 暂不支持这个页面",
                     "确认链接是单条视频或图文帖子页面，而不是主页或搜索页。",
-                    422
+                    422, detail
+                )
+            low.contains("there is no video in this post") || low.contains("no video could be found in this tweet") ->
+                LumenExtractors.ExtractException(
+                    "NO_VIDEO_IN_POST",
+                    "该帖子不含视频（可能是纯图文）",
+                    "正在自动尝试图文轮播提取。",
+                    422, detail
                 )
             low.contains("http error 412") || low.contains("precondition failed") ||
                 low.contains("http error 403") || low.contains("http error 429") ||
@@ -914,7 +953,7 @@ object YtDlpEngine {
                         Regex("""(?i)http error (\d{3})""").find(text)?.groupValues?.getOrNull(1) ?: "风控"
                     }）",
                     "可切换代理节点或稍后重试；也可点「更新到最新」同步 GitHub 最新 yt-dlp。",
-                    502
+                    502, detail
                 )
             low.contains("timed out") || low.contains("timeout") || low.contains("ssl") ||
                 low.contains("connection") || low.contains("network is unreachable") ||
@@ -923,7 +962,7 @@ object YtDlpEngine {
                     "UPSTREAM_TIMEOUT",
                     "连接站点超时或失败",
                     "请打开「代理设置」核对系统代理或填入自定义代理（如 http://127.0.0.1:7890）后重试。",
-                    504
+                    504, detail
                 )
             low.contains("video unavailable") || low.contains("this video is unavailable") ||
                 low.contains("has been removed") || low.contains("does not exist") ||
@@ -932,21 +971,20 @@ object YtDlpEngine {
                     "VIDEO_UNAVAILABLE",
                     "内容不存在、已删除或不可查看",
                     "确认链接能在浏览器打开，或换一个公开链接。",
-                    404
+                    404, detail
                 )
-            low.contains("no video formats found") || low.contains("requested format is not available") ||
-                low.contains("there is no video in this post") ->
+            low.contains("no video formats found") || low.contains("requested format is not available") ->
                 LumenExtractors.ExtractException(
                     "NO_MEDIA",
                     "该页面没有可直接播放的视频流",
                     "可能是图文内容、需要登录，或只提供需要合并的分离音轨。",
-                    422
+                    422, detail
                 )
             else -> LumenExtractors.ExtractException(
                 "YTDLP_FAILED",
                 "yt-dlp 解析失败：" + firstError.take(120).ifBlank { "未知错误" },
                 "可点「更新到最新」同步 GitHub 上的 yt-dlp 提取器，或在「代理设置」测试连通性后重试。",
-                502
+                502, detail
             )
         }
     }

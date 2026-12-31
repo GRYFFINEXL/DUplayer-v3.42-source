@@ -63,6 +63,7 @@ data class VideoCandidate(
     val requiresSeparateAudio: Boolean = false,
     val audioUrl: String? = null,
     val audioHeaders: Map<String, String> = emptyMap(),
+    val audioMime: String? = null,
     val compatibility: CompatibilityTier = CompatibilityTier.UNPROBED,
     val sourceExtractors: Set<String> = emptySet(),
     val backups: List<String> = emptyList(),

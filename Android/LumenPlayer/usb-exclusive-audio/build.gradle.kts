@@ -29,8 +29,11 @@ android {
             }
         }
         ndk {
-            // 交付包只打 arm64-v8a（与宿主 App 的默认分发 ABI 保持一致）
-            abiFilters += listOf("arm64-v8a")
+            // 交付包默认只打 arm64-v8a（与宿主 App 的默认分发 ABI 保持一致）；联调时可按需附带其它 ABI
+            val abis = mutableListOf("arm64-v8a")
+            if (project.findProperty("includeX86") == "true") abis += "x86_64"
+            if (project.findProperty("includeV7a") == "true") abis += "armeabi-v7a"
+            abiFilters += abis
         }
     }
 

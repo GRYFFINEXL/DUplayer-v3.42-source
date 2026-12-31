@@ -26,6 +26,11 @@ object MediaGuard {
 
     const val ERR_CORRUPT_AUDIO = "当前音频文件缺失或已损坏，无法播放"
 
+    private val LIBVLC_NATIVE_AUDIO_EXTS = setOf(
+        "ape", "wma", "dsf", "dff", "dts", "ac3", "eac3",
+        "wv", "tta", "tak", "mpc", "mka", "ra", "aif", "aiff", "alac", "opus", "ogg", "flac"
+    )
+
     /** 返回 null 表示可以交给播放器；否则返回给用户看的原因。 */
     fun checkAudio(context: Context, item: MediaItem): String? {
         if (item.isVideo) return null
@@ -52,6 +57,17 @@ object MediaGuard {
             return ERR_CORRUPT_AUDIO
         }
 
+        // 3) LibVLC / USB 独占原生支持的无损与专业封装（APE/WMA/DSF/DFF/DTS/AC3/WV/TTA/TAK 等）
+        // Android 系统 MediaExtractor 本身不支持，不能据此误判为损坏，验证文件可读且非空即可放行。
+        val ext = item.ext.ifBlank { item.name.substringAfterLast('.', "") }.lowercase()
+        if (ext in LIBVLC_NATIVE_AUDIO_EXTS) {
+            val readable = runCatching {
+                afd.createInputStream().use { it.read() >= 0 }
+            }.getOrDefault(afdLen > 0L)
+            runCatching { afd.close() }
+            return if (readable) null else ERR_CORRUPT_AUDIO
+        }
+
         var extractor: MediaExtractor? = null
         return try {
             val ex = MediaExtractor()
@@ -64,7 +80,11 @@ object MediaGuard {
                 runCatching { ex.release() }
                 val ex2 = MediaExtractor()
                 extractor = ex2
-                ex2.setDataSource(context, uri, null)
+                val openedUri = runCatching { ex2.setDataSource(context, uri, null) }
+                if (openedUri.isFailure) {
+                    // 文件能打开且非空，但系统 MediaExtractor 不认该封装 -> 交由 LibVLC 解码兜底
+                    return if (afdLen > 0L || declared > 0L) null else ERR_CORRUPT_AUDIO
+                }
             }
             val ready = extractor ?: return ERR_CORRUPT_AUDIO
             var hasAudio = false
@@ -76,7 +96,7 @@ object MediaGuard {
             }
             if (hasAudio) null else ERR_CORRUPT_AUDIO
         } catch (_: Throwable) {
-            ERR_CORRUPT_AUDIO
+            if (afdLen > 0L || declared > 0L) null else ERR_CORRUPT_AUDIO
         } finally {
             runCatching { extractor?.release() }
             runCatching { afd.close() }

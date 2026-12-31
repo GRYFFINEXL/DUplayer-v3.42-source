@@ -158,22 +158,32 @@ fun UsbExclusiveSettingsSection(vlc: VlcEngine) {
         if (report != null) {
             Text(str("当前路线：", "Route: ") + report.routeTier.displayName, color = Color(0xFF00E5FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Text(str("实际输出：", "Output: ") + report.formattedRate() + " | " + report.actualEncodingName, color = Color.White.copy(0.85f), fontSize = 11.sp)
-            val bp = if (report.isStrictlyBitPerfect) str("是", "yes") else str("否", "no")
+            val verifiedBp = report.isStrictlyBitPerfect && report.bitPerfectBlocker == null
+            val unverifiableBp = report.bitPerfectBlocker == "unverifiable"
+            val bp = when {
+                verifiedBp -> str("已验证", "verified")
+                unverifiableBp && report.isStrictlyBitPerfect -> str("平台声明(未验证)", "platform(unverifiable)")
+                else -> str("否", "no")
+            }
             val byp = if (report.bypassedMixer) str("是", "yes") else str("否", "no")
             val mat = if (report.isSampleRateMatched) str("是", "yes") else str("否", "no")
             Text(
                 "BIT_PERFECT=$bp | " + str("绕过混音器=", "mixer bypassed=") + byp + " | " + str("采样率匹配=", "rate matched=") + mat,
-                color = if (report.isStrictlyBitPerfect) Color(0xFF4ADE80) else Color(0xFFF59E0B),
+                color = if (verifiedBp) Color(0xFF4ADE80) else Color(0xFFF59E0B),
                 fontSize = 11.sp
             )
             Text(str("音量策略：", "Volume: ") + report.volumeMode.displayName, color = Color.White.copy(0.75f), fontSize = 10.sp)
             Text(str("输出设备：", "Device: ") + report.deviceName, color = Color.White.copy(0.6f), fontSize = 10.sp)
-            // USBDAC 红线：Bit-perfect, or the reason。实时显示总线审计后的判决与计数，
-            // 让「开启独占后到底有没有真正变化」在面板上一眼可见。
+            // USBDAC 红线：Bit-perfect, or the reason。绝不对 Unverifiable 路线展示绿色 ✓。
             report.bitPerfectDetail?.takeIf { it.isNotBlank() }?.let {
+                val prefix = when {
+                    verifiedBp -> "✓ "
+                    unverifiableBp -> "i "
+                    else -> "! "
+                }
                 Text(
-                    (if (report.isBitPerfect) "✓ " else "! ") + it,
-                    color = if (report.isBitPerfect) Color(0xFF4ADE80) else Color(0xFFF59E0B),
+                    prefix + it,
+                    color = if (verifiedBp) Color(0xFF4ADE80) else Color(0xFFF59E0B),
                     fontSize = 10.sp
                 )
             }

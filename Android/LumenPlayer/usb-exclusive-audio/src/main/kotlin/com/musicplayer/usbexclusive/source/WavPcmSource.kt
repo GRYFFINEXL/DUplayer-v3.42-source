@@ -36,9 +36,15 @@ class WavPcmSource private constructor(
         val rawToRead = minOf(length.toLong(), remaining).toInt()
         val aligned = if (frameSize > 0) (rawToRead / frameSize) * frameSize else rawToRead
         val toRead = if (aligned > 0) aligned else rawToRead
-        val n = input.read(buffer, offset, toRead)
-        if (n > 0) bytesRead += n
-        return n
+        var total = 0
+        while (total < toRead) {
+            val n = input.read(buffer, offset + total, toRead - total)
+            if (n <= 0) break
+            total += n
+        }
+        if (total == 0) return -1
+        bytesRead += total
+        return total
     }
 
     override fun seekToMs(positionMs: Long): Boolean {

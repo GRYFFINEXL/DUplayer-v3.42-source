@@ -7,15 +7,18 @@ package com.duplayer.app.ui.ios
 import com.duplayer.app.ui.DuVideoSurface
 import com.duplayer.app.data.localizedLabel
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,11 +55,12 @@ import com.duplayer.app.ui.liquidglass.layerBackdrop
 import org.videolan.libvlc.util.VLCVideoLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
- * iOS UI · 播放页（v3.20）。
+ * iOS UI · 播放页（v3.20 / v3.43 全屏横屏交互全面重构）。
  *
  * 视觉按 SwiftUI 规则：黑色影院舞台、毛玻璃感导航栏、底部 toolbar、从底部升起的 sheet、
  * 系统蓝色强调、SF 风格层级。功能与经典播放页逐项对齐，渲染层仍用同一套
@@ -72,6 +77,7 @@ fun IosPlayerScreen(
     hasNext: Boolean,
     hasPrev: Boolean,
     pipMode: Boolean,
+    isFullscreen: Boolean = false,
     onNext: () -> Unit,
     onPrev: () -> Unit,
     onBack: () -> Unit,
@@ -83,6 +89,9 @@ fun IosPlayerScreen(
     onSubtitleImported: (String) -> Unit
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp || config.screenHeightDp < 500
     val es by engine.state.collectAsState()
     val s by store.state.collectAsState()
 
@@ -102,27 +111,40 @@ fun IosPlayerScreen(
     var sleepLeft by remember { mutableIntStateOf(0) }
     var albumArt by remember(item.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var coverVersion by remember { mutableIntStateOf(0) }
+    var subRefresh by remember { mutableIntStateOf(0) }
     var exporting by remember { mutableStateOf(false) }
     var exportMsg by remember { mutableStateOf<String?>(null) }
 
     val audioOnly = s.audioOnlyMode && item.isVideo
     val showVideoStage = item.isVideo && !audioOnly
 
+    // 面板或解码选择器打开时按系统返回键优先关闭浮层，绝不误退出播放页
+    BackHandler(enabled = panel != null || decoderPicker) {
+        if (decoderPicker) decoderPicker = false else panel = null
+    }
+
     val subPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                ctx.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Throwable) {}
-            val path = store.importSubtitle(uri)
-            if (path != null) {
-                val ok = engine.addSubtitle(path)
-                toast = if (ok) T.subLoaded else T.subFailed
-                if (ok) onSubtitleImported(path)
-            } else toast = T.subFailed + " (SRT/ASS/VTT)"
+            scope.launch {
+                val path = withContext(Dispatchers.IO) {
+                    try {
+                        ctx.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Throwable) {}
+                    store.importSubtitle(uri)
+                }
+                if (path != null) {
+                    val ok = engine.addSubtitle(path)
+                    if (ok) {
+                        subRefresh++
+                        onSubtitleImported(path)
+                    }
+                    toast = if (ok) T.subLoaded else T.subFailed
+                } else toast = T.subFailed + " (SRT/ASS/VTT)"
+            }
         }
     }
 
@@ -130,13 +152,17 @@ fun IosPlayerScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                ctx.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Throwable) {}
-            val p = store.importCover(item.id, uri)
-            if (p != null) { coverVersion++; toast = T.coverSaved } else toast = T.exportFail
+            scope.launch {
+                val p = withContext(Dispatchers.IO) {
+                    try {
+                        ctx.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Throwable) {}
+                    store.importCover(item.id, uri)
+                }
+                if (p != null) { coverVersion++; toast = T.coverSaved } else toast = T.exportFail
+            }
         }
     }
 
@@ -162,18 +188,25 @@ fun IosPlayerScreen(
     LaunchedEffect(item.id, playToken) {
         showControls = true
         panel = null
+        gestureHint = null
+        if (engine.isSessionActive(item, playToken)) {
+            position = engine.getTime()
+            val l = engine.getLength()
+            if (l > 0) duration = l
+            return@LaunchedEffect
+        }
         position = 0L
         duration = item.duration
         speed = playOptions.speed ?: s.defaultSpeed
-        gestureHint = null
-        val resume = if (s.resumePlayback) store.getPosition(item.id) else 0L
+        val resume = if (s.resumePlayback) store.getPosition(item) else 0L
         val start = playOptions.startMs ?: if (resume > 3000) resume else s.skipIntroSec * 1000L
         if (!item.isVideo) engine.detach()
         delay(100)
+        engine.markSessionToken(playToken)
         engine.play(item, start)
         engine.setSpeed(speed)
         if (volume <= 0) volume = 100
-        engine.setVolume(volume)
+        if (!engine.isUsbActive()) engine.setVolume(volume)
         engine.applyAspect(
             playOptions.aspect?.let { AspectMode.from(it) } ?: AspectMode.from(s.aspect)
         )
@@ -182,7 +215,9 @@ fun IosPlayerScreen(
             engine.retrySoftware()
             toast = str("已强制软解播放", "Software decoding")
         }
-        if (start > 0 && resume > 0) toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        if (start > 0 && (resume > 0 || (playOptions.startMs ?: 0L) > 0L)) {
+            toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        }
     }
 
     LaunchedEffect(es.playing, item.id, playToken) {
@@ -215,12 +250,14 @@ fun IosPlayerScreen(
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
     LaunchedEffect(exportMsg) { if (exportMsg != null) { delay(4000); exportMsg = null } }
 
-    DisposableEffect(item.id) {
+    DisposableEffect(item.id, item.type) {
         onDispose {
             if (s.resumePlayback) {
-                val t = engine.getTime()
-                if (t > 3000 && (duration <= 0 || t < duration - 3000))
-                    store.setPosition(item.id, t)
+                val t = runCatching { engine.getTime() }.getOrDefault(0L)
+                val realLen = runCatching { engine.getLength() }.getOrDefault(0L)
+                if (t > 3000L && (realLen <= 0L || t < realLen - 3000L)) {
+                    store.setPosition(item, t)
+                }
             }
         }
     }
@@ -240,6 +277,7 @@ fun IosPlayerScreen(
         store.update { it.copy(mirrorFlip = !it.mirrorFlip) }
         engine.updateSettings(store.state.value)
         toast = if (!s.mirrorFlip) str("镜像已开启", "Mirror on") else str("镜像已关闭", "Mirror off")
+        showControls = true
     }
 
     fun exportMp3() {
@@ -307,6 +345,7 @@ fun IosPlayerScreen(
                             detectDragGestures(
                                 onDragStart = { o ->
                                     accX = 0f; accY = 0f; mode = 0; startX = o.x
+                                    dragValue = if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
                                 },
                                 onDrag = { change, drag ->
                                     change.consume(); accX += drag.x; accY += drag.y
@@ -318,8 +357,8 @@ fun IosPlayerScreen(
                                         }
                                     }
                                     when (mode) {
-                                        1 -> {
-                                            val delta = (drag.x / size.width) * duration * 1.6f
+                                        1 -> if (duration > 0L && size.width > 0) {
+                                            val delta = (drag.x / size.width) * duration * 1.4f
                                             dragValue = ((dragValue * duration + delta) / duration)
                                                 .coerceIn(0f, 1f)
                                             seeking = true
@@ -332,7 +371,7 @@ fun IosPlayerScreen(
                                             gestureHint = "${T.volume} $volume%"
                                         }
                                         3 -> {
-                                            brightness = (brightness - drag.y / size.height * 1.4f)
+                                            brightness = (brightness - drag.y / size.height.coerceAtLeast(1) * 1.4f)
                                                 .coerceIn(0.02f, 1f)
                                             onBrightness(brightness)
                                             gestureHint = "${T.brightness} ${(brightness * 100).toInt()}%"
@@ -340,38 +379,52 @@ fun IosPlayerScreen(
                                     }
                                 },
                                 onDragEnd = {
-                                    if (mode == 1 && seeking) {
+                                    if (mode == 1 && seeking && duration > 0L) {
                                         val target = (dragValue * duration).toLong()
                                         engine.seek(target); position = target
                                     }
                                     seeking = false; mode = 0; gestureHint = null
                                     showControls = true
+                                },
+                                onDragCancel = {
+                                    seeking = false; mode = 0; gestureHint = null
                                 }
                             )
                         }
                 )
             }
 
+            // 顶栏：面板打开时自动隐藏避免与关闭按钮冲突；横屏/全屏尊重安全区与挖孔
             AnimatedVisibility(
-                visible = showControls && !locked,
+                visible = showControls && !locked && panel == null,
                 modifier = Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(), exit = fadeOut()
             ) {
-                Box(Modifier.fillMaxWidth().statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .displayCutoutPadding()
+                        .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding())
+                        .padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 8.dp)
+                ) {
                     IosPlayerTopBar(
-                    item = item, decodeMode = es.decodeMode, audioOnly = audioOnly,
-                    onDecodeClick = { decoderPicker = true },
-                    onBack = onBack, onSettings = onSettings,
-                    onLock = { locked = true; showControls = false },
-                    onPanel = ::showPanel, onAudioOnly = ::toggleAudioOnly
+                        item = item, decodeMode = es.decodeMode, audioOnly = audioOnly,
+                        compact = isLandscape,
+                        onDecodeClick = { decoderPicker = true },
+                        onBack = onBack, onSettings = onSettings,
+                        onLock = { locked = true; showControls = false },
+                        onPanel = ::showPanel, onAudioOnly = ::toggleAudioOnly
                     )
                 }
             }
 
-            if (!showControls && !locked) {
-                Box(Modifier.align(Alignment.TopStart).statusBarsPadding()
-                    .padding(start = 10.dp, top = 8.dp)) {
+            if (!showControls && !locked && panel == null) {
+                Box(
+                    Modifier.align(Alignment.TopStart)
+                        .displayCutoutPadding()
+                        .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding())
+                        .padding(start = 10.dp, top = 8.dp)
+                ) {
                     Surface(
                         shape = CircleShape, color = Color.Black.copy(0.55f),
                         border = BorderStroke(1.dp, Color.White.copy(0.28f)),
@@ -385,7 +438,7 @@ fun IosPlayerScreen(
                 }
             }
 
-            if (!locked) {
+            if (!locked && panel == null) {
                 IosCenterOverlay(
                     playing = es.playing,
                     buffering = (es.buffering || es.opening) && !es.playing,
@@ -404,9 +457,7 @@ fun IosPlayerScreen(
                             .clickable { locked = false; showControls = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.LockOpen, T.unlock, tint = Color.White)
-                        }
+                        Icon(Icons.Default.LockOpen, T.unlock, tint = Color.White)
                     }
                 }
             }
@@ -422,8 +473,10 @@ fun IosPlayerScreen(
 
             if (decoderPicker) {
                 DecoderPickerDialog(
-                    modifier = Modifier.iosGlass(IosGlassRole.Sheet),
-                    containerColor = Color.Transparent,
+                    modifier = if (audioGlass) Modifier.iosGlass(IosGlassRole.Sheet)
+                    else Modifier.clip(RoundedCornerShape(24.dp))
+                        .border(1.dp, Color.White.copy(0.18f), RoundedCornerShape(24.dp)),
+                    containerColor = if (audioGlass) Color.Transparent else Color(0xF0141A2A),
                     selected = s.decodeMode,
                     onPick = { v ->
                         store.update { it.copy(decodeMode = v) }
@@ -438,36 +491,24 @@ fun IosPlayerScreen(
 
             AnimatedVisibility(
                 visible = toast != null || exportMsg != null || exporting,
-                modifier = Modifier.align(Alignment.Center).offset(y = (-150).dp),
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = if (isLandscape) 64.dp else 94.dp),
                 enter = fadeIn(), exit = fadeOut()
             ) {
-                IosGlassBox(role = IosGlassRole.Control, tint = IosBlue, alphaScale = 1.1f) {
+                IosGlassBox(role = IosGlassRole.Control, tint = IosBlue, alphaScale = 1.15f) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        if (exporting) CircularProgressIndicator(color = IosBlue,
-                            modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
+                        if (exporting) {
+                            CircularProgressIndicator(color = IosBlue,
+                                modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(toast ?: exportMsg ?: "", fontSize = 11.sp, color = IosLabel)
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = showControls && !locked && panel == null,
-                modifier = Modifier.align(Alignment.CenterEnd),
-                enter = fadeIn(), exit = fadeOut()
-            ) {
-                IosSideRail(
-                    showVideoActions = showVideoStage,
-                    speed = speed,
-                    onSpeed = { v -> speed = v; engine.setSpeed(v); showControls = true },
-                    onPanel = ::showPanel,
-                    onPip = onPip,
-                    onFullscreen = onToggleFullscreen,
-                    onToggleMirror = ::toggleMirror
-                )
-            }
-
+            // 底部控制 Deck（先画底部，竖屏右侧轨画在其上方且严格错开，横屏/全屏把功能按钮全部融合进紧凑底栏零遮挡）
             AnimatedVisibility(
                 visible = showControls && !locked && panel == null,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -481,10 +522,16 @@ fun IosPlayerScreen(
                     hasNext = hasNext, hasPrev = hasPrev,
                     seeking = seeking, dragValue = dragValue,
                     sleepLeft = sleepLeft, showVideoActions = showVideoStage,
+                    isLandscape = isLandscape,
+                    isFullscreen = isFullscreen,
+                    mirrorActive = s.mirrorFlip,
                     onSeekChange = { seeking = true; dragValue = it },
                     onSeekCommit = {
-                        val target = (dragValue * duration).toLong()
-                        engine.seek(target); position = target; seeking = false
+                        if (duration > 0L) {
+                            val target = (dragValue * duration).toLong()
+                            engine.seek(target); position = target
+                        }
+                        seeking = false
                     },
                     onToggle = ::togglePlay, onPrev = onPrev, onNext = onNext,
                     onSpeed = { v -> speed = v; engine.setSpeed(v); showControls = true },
@@ -495,36 +542,81 @@ fun IosPlayerScreen(
                 )
             }
 
+            // 竖屏模式保留 iOS 经典右侧玻璃轨（放在底部 Deck 之后绘制 + 上下安全留白 + 支持滚动，绝不被底栏或顶栏遮挡）
+            if (!isLandscape) {
+                AnimatedVisibility(
+                    visible = showControls && !locked && panel == null,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(top = 68.dp, bottom = 214.dp),
+                    enter = fadeIn(), exit = fadeOut()
+                ) {
+                    IosSideRail(
+                        showVideoActions = showVideoStage,
+                        isFullscreen = isFullscreen,
+                        mirrorActive = s.mirrorFlip,
+                        speed = speed,
+                        onSpeed = { v -> speed = v; engine.setSpeed(v); showControls = true },
+                        onPanel = ::showPanel,
+                        onPip = onPip,
+                        onFullscreen = onToggleFullscreen,
+                        onToggleMirror = ::toggleMirror
+                    )
+                }
+            }
+
+            // 面板：自带半透明点击退出遮罩 + 内部点击吞噬，横竖屏均完整可滚动
             AnimatedVisibility(
                 visible = panel != null,
-                modifier = Modifier.align(Alignment.Center),
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut()
+                modifier = Modifier.fillMaxSize(),
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
             ) {
-                IosPlayerPanel(
-                    panel = panel ?: "", item = item, queue = queue, engine = engine,
-                    settings = s, store = store,
-                    onClose = { panel = null },
-                    onImportSub = { subPicker.launch(arrayOf("*/*")) },
-                    onSelectItem = { onSelectItem(it); panel = null },
-                    onAspect = { mode ->
-                        store.update { it.copy(aspect = mode.name) }
-                        engine.updateSettings(store.state.value)
-                        engine.applyAspect(mode); panel = null
-                    },
-                    onZoom = { z ->
-                        store.update { it.copy(zoom = z) }
-                        engine.updateSettings(store.state.value)
-                        engine.applyAspect(zoom = z)
-                    },
-                    onSpeedGlobal = { v -> store.update { it.copy(defaultSpeed = v) } },
-                    onToast = { toast = it },
-                    onExportMp3 = ::exportMp3,
-                    onChangeCover = { coverPicker.launch(arrayOf("image/*")) },
-                    onClearCover = { store.clearCover(item.id); coverVersion++; toast = T.coverCleared },
-                    onToggleAudioOnly = ::toggleAudioOnly,
-                    onToggleMirror = ::toggleMirror
-                )
+                val panelSink = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(0.46f))
+                        .clickable(interactionSource = panelSink, indication = null) { panel = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .displayCutoutPadding()
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .clickable(interactionSource = panelSink, indication = null) {}
+                    ) {
+                        IosPlayerPanel(
+                            panel = panel ?: "", item = item, queue = queue, engine = engine,
+                            settings = s, store = store,
+                            currentSpeed = speed,
+                            subRefresh = subRefresh,
+                            onSubDeleted = { subRefresh++ },
+                            onClose = { panel = null },
+                            onImportSub = { subPicker.launch(arrayOf("*/*")) },
+                            onSelectItem = { onSelectItem(it); panel = null },
+                            onAspect = { mode ->
+                                store.update { it.copy(aspect = mode.name) }
+                                engine.updateSettings(store.state.value)
+                                engine.applyAspect(mode); panel = null
+                            },
+                            onZoom = { z ->
+                                store.update { it.copy(zoom = z) }
+                                engine.updateSettings(store.state.value)
+                                engine.applyAspect(zoom = z)
+                            },
+                            onSpeedGlobal = { v -> store.update { it.copy(defaultSpeed = v) } },
+                            onToast = { toast = it },
+                            onExportMp3 = ::exportMp3,
+                            onChangeCover = { coverPicker.launch(arrayOf("image/*")) },
+                            onClearCover = { store.clearCover(item.id); coverVersion++; toast = T.coverCleared },
+                            onToggleAudioOnly = ::toggleAudioOnly,
+                            onToggleMirror = ::toggleMirror
+                        )
+                    }
+                }
             }
         }
     }
@@ -601,25 +693,28 @@ private fun IosAudioStage(
 @Composable
 private fun IosPlayerTopBar(
     item: MediaItem, decodeMode: String, audioOnly: Boolean,
+    compact: Boolean = false,
     onDecodeClick: () -> Unit, onBack: () -> Unit, onSettings: () -> Unit,
     onLock: () -> Unit, onPanel: (String) -> Unit, onAudioOnly: () -> Unit
 ) {
+    val sink = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     IosGlassBox(
         role = IosGlassRole.Bar,
-        shape = RoundedCornerShape(28.dp),
-        modifier = Modifier.fillMaxWidth().height(58.dp),
+        shape = RoundedCornerShape(if (compact) 22.dp else 28.dp),
+        modifier = Modifier.fillMaxWidth().height(if (compact) 50.dp else 58.dp),
         alphaScale = 1.05f
     ) {
         Row(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+            Modifier.fillMaxSize()
+                .clickable(interactionSource = sink, indication = null) {}
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.size(if (compact) 38.dp else 44.dp)) {
                 Icon(Icons.Default.ArrowBack, T.back, tint = IosBlue)
             }
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                Text(item.name, fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold,
                     color = IosLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(shape = RoundedCornerShape(5.dp), color = IosBlue.copy(0.18f),
@@ -641,18 +736,18 @@ private fun IosPlayerTopBar(
                 }
             }
             if (item.isVideo) {
-                IconButton(onClick = onAudioOnly) {
+                IconButton(onClick = onAudioOnly, modifier = Modifier.size(if (compact) 38.dp else 44.dp)) {
                     Icon(Icons.Default.Headphones, T.audioMode,
                         tint = if (audioOnly) IosBlue else IosLabel)
                 }
             }
-            IconButton(onClick = onSettings) {
+            IconButton(onClick = onSettings, modifier = Modifier.size(if (compact) 38.dp else 44.dp)) {
                 Icon(Icons.Default.Settings, T.settings, tint = IosLabel)
             }
-            IconButton(onClick = { onPanel("more") }) {
+            IconButton(onClick = { onPanel("more") }, modifier = Modifier.size(if (compact) 38.dp else 44.dp)) {
                 Icon(Icons.Default.MoreVert, T.more, tint = IosLabel)
             }
-            IconButton(onClick = onLock) {
+            IconButton(onClick = onLock, modifier = Modifier.size(if (compact) 38.dp else 44.dp)) {
                 Icon(Icons.Default.Lock, T.lock, tint = IosLabel)
             }
         }
@@ -695,10 +790,8 @@ private fun IosCenterOverlay(
                         .clickable { onToggle() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            T.play, tint = Color.White, modifier = Modifier.size(28.dp))
-                    }
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        T.play, tint = Color.White, modifier = Modifier.size(28.dp))
                 }
             }
         }
@@ -712,6 +805,9 @@ private fun IosBottomControls(
     hasNext: Boolean, hasPrev: Boolean,
     seeking: Boolean, dragValue: Float, sleepLeft: Int,
     showVideoActions: Boolean,
+    isLandscape: Boolean,
+    isFullscreen: Boolean,
+    mirrorActive: Boolean,
     onSeekChange: (Float) -> Unit, onSeekCommit: () -> Unit,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
     onSpeed: (Float) -> Unit, onVolume: (Int) -> Unit,
@@ -719,84 +815,198 @@ private fun IosBottomControls(
     onToggleMirror: () -> Unit
 ) {
     val sink = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    // v3.22：不再是贴底全宽渐变栏，而是一块悬浮的玻璃控制台 Deck；
-    // 功能入口整体移到右侧竖轨，Deck 只保留进度 / 播放 / 时间 / 音量。
+    val shownPos = if (seeking && duration > 0L) (dragValue * duration).toLong() else position
     Box(
-        Modifier.fillMaxWidth().navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+        Modifier.fillMaxWidth()
+            .displayCutoutPadding()
+            .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+            .padding(horizontal = 14.dp, vertical = if (isLandscape) 8.dp else 12.dp)
     ) {
     IosGlassBox(
         role = IosGlassRole.Sheet,
-        shape = RoundedCornerShape(30.dp),
+        shape = RoundedCornerShape(if (isLandscape) 24.dp else 30.dp),
         modifier = Modifier.fillMaxWidth(),
         alphaScale = 1.05f
     ) {
     Column(
         Modifier.fillMaxWidth()
             .clickable(interactionSource = sink, indication = null) { }
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(
+                horizontal = if (isLandscape) 14.dp else 16.dp,
+                vertical = if (isLandscape) 8.dp else 12.dp
+            )
     ) {
         if (sleepLeft > 0) {
             Text("${T.sleepTimer} ${sleepLeft / 60}:${"%02d".format(sleepLeft % 60)}",
                 fontSize = 9.sp, color = IosOrange)
         }
-        // v3.31：Liquid Glass 滑杆（弹簧按压 + 透镜 + 玻璃滑块），松手才真正 seek
         IosGlassSlider(
             value = if (seeking) dragValue
-            else if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+            else if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = onSeekChange,
             onValueChangeFinished = onSeekCommit,
             activeColor = IosBlue,
             inactiveColor = IosTertiaryFill
         )
         Row(Modifier.fillMaxWidth()) {
-            Text(formatDuration(position), fontSize = 11.sp, color = IosLabel)
+            Text(formatDuration(shownPos), fontSize = 11.sp, color = IosLabel)
             Spacer(Modifier.weight(1f))
             Text(formatDuration(duration), fontSize = 11.sp, color = IosSecondaryLabel)
         }
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly) {
-            IconButton(onClick = onPrev, enabled = hasPrev) {
-                Icon(Icons.Default.SkipPrevious, T.prev,
-                    tint = if (hasPrev) IosLabel else IosSecondaryLabel,
-                    modifier = Modifier.size(28.dp))
+
+        if (isLandscape) {
+            // 横屏/全屏紧凑单行布局：播放控制 + 所有功能操作全部直达，零重叠零遮挡
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(onClick = onPrev, enabled = hasPrev, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.SkipPrevious, T.prev,
+                        tint = if (hasPrev) IosLabel else IosSecondaryLabel,
+                        modifier = Modifier.size(24.dp))
+                }
+                Box(
+                    Modifier.size(42.dp)
+                        .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.5f)
+                        .clickable { onToggle() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        T.play, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.SkipNext, T.next,
+                        tint = if (hasNext) IosLabel else IosSecondaryLabel,
+                        modifier = Modifier.size(24.dp))
+                }
+
+                // 横向可滚动功能按钮组，确保所有全屏按键在任意纵横比/分辨率下都可点击
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    var speedOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IosLandscapePill(
+                            icon = Icons.Default.Speed,
+                            label = "${"%.2g".format(speed.toDouble())}×",
+                            active = speed != 1f
+                        ) { speedOpen = true }
+                        DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false },
+                            modifier = Modifier.iosGlass(IosGlassRole.Card)) {
+                            listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 4f)
+                                .forEach { v ->
+                                    DropdownMenuItem(text = { Text("${v}×", color = IosLabel) },
+                                        onClick = { onSpeed(v); speedOpen = false })
+                                }
+                        }
+                    }
+                    if (showVideoActions) {
+                        IosLandscapePill(Icons.Default.AspectRatio, T.aspect) { onPanel("aspect") }
+                    }
+                    IosLandscapePill(Icons.Default.Subtitles, T.subtitles) { onPanel("subs") }
+                    IosLandscapePill(Icons.Default.GraphicEq, T.audioTrack) { onPanel("audio") }
+                    IosLandscapePill(Icons.Default.QueueMusic, T.playlist) { onPanel("playlist") }
+                    if (showVideoActions) {
+                        IosLandscapePill(Icons.Default.Flip, T.mirror, active = mirrorActive) { onToggleMirror() }
+                        IosLandscapePill(Icons.Default.PictureInPictureAlt, T.pip) { onPip() }
+                    } else {
+                        IosLandscapePill(Icons.Default.Info, T.more) { onPanel("more") }
+                    }
+                }
+
+                if (showVideoActions) {
+                    Box(
+                        Modifier.size(40.dp)
+                            .iosGlass(
+                                IosGlassRole.Disc,
+                                tint = if (isFullscreen) IosOrange else IosBlue,
+                                alphaScale = 1.2f
+                            )
+                            .clickable { onFullscreen() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            T.fullscreen,
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
             }
-            Box(Modifier.size(54.dp)
-                .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.5f)
-                .clickable { onToggle() }, contentAlignment = Alignment.Center) {
-                Box(contentAlignment = Alignment.Center) {
+        } else {
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly) {
+                IconButton(onClick = onPrev, enabled = hasPrev) {
+                    Icon(Icons.Default.SkipPrevious, T.prev,
+                        tint = if (hasPrev) IosLabel else IosSecondaryLabel,
+                        modifier = Modifier.size(28.dp))
+                }
+                Box(Modifier.size(54.dp)
+                    .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.5f)
+                    .clickable { onToggle() }, contentAlignment = Alignment.Center) {
                     Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         T.play, tint = Color.White, modifier = Modifier.size(28.dp))
                 }
+                IconButton(onClick = onNext, enabled = hasNext) {
+                    Icon(Icons.Default.SkipNext, T.next,
+                        tint = if (hasNext) IosLabel else IosSecondaryLabel,
+                        modifier = Modifier.size(28.dp))
+                }
             }
-            IconButton(onClick = onNext, enabled = hasNext) {
-                Icon(Icons.Default.SkipNext, T.next,
-                    tint = if (hasNext) IosLabel else IosSecondaryLabel,
-                    modifier = Modifier.size(28.dp))
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.VolumeUp, null, tint = IosSecondaryLabel,
+                    modifier = Modifier.size(15.dp))
+                IosGlassSlider(value = volume.toFloat(), onValueChange = { onVolume(it.toInt()) },
+                    valueRange = 0f..volumeMax.toFloat(),
+                    modifier = Modifier.weight(1f),
+                    activeColor = IosTeal, inactiveColor = IosTertiaryFill)
+                Text("$volume%", fontSize = 10.sp, color = IosSecondaryLabel)
             }
-        }
-        // v3.22：功能入口已移到右侧竖向玻璃轨道，见 IosSideRail
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.VolumeUp, null, tint = IosSecondaryLabel,
-                modifier = Modifier.size(15.dp))
-            IosGlassSlider(value = volume.toFloat(), onValueChange = { onVolume(it.toInt()) },
-                valueRange = 0f..volumeMax.toFloat(),
-                modifier = Modifier.weight(1f),
-                activeColor = IosTeal, inactiveColor = IosTertiaryFill)
-            Text("$volume%", fontSize = 10.sp, color = IosSecondaryLabel)
         }
     }
     }
     }
 }
 
-/** v3.22：右侧竖向玻璃轨道，取代底栏那一排平铺功能按钮 */
-@Suppress("UNUSED_PARAMETER")
+@Composable
+private fun IosLandscapePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .height(34.dp)
+            .iosGlass(
+                IosGlassRole.Chip,
+                tint = if (active) IosTeal else IosBlue,
+                alphaScale = if (active) 1.25f else 0.78f
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(icon, label, tint = if (active) IosTeal else IosLabel, modifier = Modifier.size(16.dp))
+        Text(label, fontSize = 10.sp, color = if (active) IosTeal else IosLabel,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** v3.22 / v3.43：竖屏右侧竖向玻璃轨道，可滚动且严格避开顶栏和底栏，杜绝遮挡 */
 @Composable
 private fun IosSideRail(
     showVideoActions: Boolean,
+    isFullscreen: Boolean,
+    mirrorActive: Boolean,
     speed: Float,
     onSpeed: (Float) -> Unit,
     onPanel: (String) -> Unit,
@@ -811,13 +1021,15 @@ private fun IosSideRail(
         alphaScale = 1.1f
     ) {
         Column(
-            Modifier.padding(vertical = 10.dp),
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             var speedOpen by remember { mutableStateOf(false) }
             Box {
-                IosRailButton(Icons.Default.Speed, T.speed) { speedOpen = true }
+                IosRailButton(Icons.Default.Speed, T.speed, active = speed != 1f) { speedOpen = true }
                 DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false },
                     modifier = Modifier.iosGlass(IosGlassRole.Card)) {
                     listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 4f)
@@ -831,10 +1043,14 @@ private fun IosSideRail(
             IosRailButton(Icons.Default.Subtitles, T.subtitles) { onPanel("subs") }
             IosRailButton(Icons.Default.GraphicEq, T.audioTrack) { onPanel("audio") }
             IosRailButton(Icons.Default.QueueMusic, T.playlist) { onPanel("playlist") }
-            if (showVideoActions) IosRailButton(Icons.Default.Flip, T.mirror) { onToggleMirror() }
+            if (showVideoActions) IosRailButton(Icons.Default.Flip, T.mirror, active = mirrorActive) { onToggleMirror() }
             else IosRailButton(Icons.Default.Info, T.more) { onPanel("more") }
             if (showVideoActions) {
-                IosRailButton(Icons.Default.Fullscreen, T.fullscreen) { onFullscreen() }
+                IosRailButton(
+                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    T.fullscreen,
+                    active = isFullscreen
+                ) { onFullscreen() }
                 IosRailButton(Icons.Default.PictureInPictureAlt, T.pip) { onPip() }
             }
         }
@@ -844,12 +1060,18 @@ private fun IosSideRail(
 @Composable
 private fun IosRailButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String, onClick: () -> Unit
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
 ) {
     Box(Modifier.size(40.dp)
-        .iosGlass(IosGlassRole.Disc, alphaScale = 0.8f)
+        .iosGlass(
+            IosGlassRole.Disc,
+            tint = if (active) IosTeal else Color.White,
+            alphaScale = if (active) 1.25f else 0.8f
+        )
         .clickable { onClick() }, contentAlignment = Alignment.Center) {
-        Icon(icon, label, tint = IosBlue, modifier = Modifier.size(19.dp))
+        Icon(icon, label, tint = if (active) IosTeal else IosBlue, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -870,6 +1092,9 @@ private fun IosMiniAction(
 private fun IosPlayerPanel(
     panel: String, item: MediaItem, queue: List<MediaItem>,
     engine: VlcEngine, settings: PlayerSettings, store: SettingsStore,
+    currentSpeed: Float,
+    subRefresh: Int,
+    onSubDeleted: () -> Unit,
     onClose: () -> Unit, onImportSub: () -> Unit,
     onSelectItem: (MediaItem) -> Unit,
     onAspect: (AspectMode) -> Unit, onZoom: (Float) -> Unit,
@@ -877,12 +1102,12 @@ private fun IosPlayerPanel(
     onExportMp3: () -> Unit, onChangeCover: () -> Unit, onClearCover: () -> Unit,
     onToggleAudioOnly: () -> Unit, onToggleMirror: () -> Unit
 ) {
-    var spu by remember(panel) { mutableStateOf(engine.spuTracks()) }
+    var spu by remember(panel, subRefresh) { mutableStateOf(engine.spuTracks()) }
     var aud by remember(panel) { mutableStateOf(engine.audioTracks()) }
     val bandCount = remember { engine.eqBandCount().coerceAtMost(10) }
-    val subFiles = remember(panel) { store.importedSubtitles() }
+    val subFiles = remember(panel, subRefresh) { store.importedSubtitles() }
     val presets = remember { engine.eqPresets() }
-    LaunchedEffect(panel) {
+    LaunchedEffect(panel, subRefresh) {
         delay(400); spu = engine.spuTracks(); aud = engine.audioTracks()
         delay(700); spu = engine.spuTracks()
     }
@@ -949,6 +1174,7 @@ private fun IosPlayerPanel(
                                     IconButton(onClick = {
                                         store.deleteSubtitle(path)
                                         if (engine.currentSubtitle() == path) engine.clearSubtitle()
+                                        onSubDeleted()
                                     }) {
                                         Icon(Icons.Default.Delete, null, tint = IosRed,
                                             modifier = Modifier.size(17.dp))
@@ -1093,11 +1319,11 @@ private fun IosPlayerPanel(
                             lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(
-                            onClick = { onSpeedGlobal(settings.defaultSpeed); onToast(T.saved) },
+                            onClick = { onSpeedGlobal(currentSpeed); onToast(T.saved) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(11.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = IosBlue)
-                        ) { Text(T.saveSpeed, fontSize = 12.sp) }
+                        ) { Text("${T.saveSpeed} (${"%.2g".format(currentSpeed.toDouble())}×)", fontSize = 12.sp) }
                     }
                 }
             }

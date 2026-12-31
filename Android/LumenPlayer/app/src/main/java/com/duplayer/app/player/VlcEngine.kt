@@ -152,7 +152,7 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
                 lastKnownPosMs = positionMs
                 _state.value = _state.value.copy(
                     playing = true, buffering = false, opening = false, error = null,
-                    decodeMode = usbDecodeLabel(report.routeTier),
+                    decodeMode = usbDecodeLabel(report),
                     length = durationMs, time = positionMs
                 )
             },
@@ -160,31 +160,55 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
                 if (usbActive) {
                     usbLastPosMs = positionMs
                     lastKnownPosMs = positionMs
-                    _state.value = _state.value.copy(
-                        time = positionMs, playing = playing,
-                        buffering = false, opening = false
-                    )
+                    val cur = _state.value
+                    if (cur.playing != playing || cur.buffering || cur.opening) {
+                        _state.value = cur.copy(
+                            playing = playing,
+                            buffering = false,
+                            opening = false
+                        )
+                    }
                 }
             },
-            onLost = { item, positionMs, reason -> handleUsbLost(item, positionMs) },
+            onLost = { item, positionMs, _, allowFallback -> handleUsbLost(item, positionMs, allowFallback) },
             onNotice = { msg ->
                 runCatching { Toast.makeText(context.applicationContext, msg, Toast.LENGTH_LONG).show() }
+            },
+            onReportUpdated = { report ->
+                if (usbActive) {
+                    val label = usbDecodeLabel(report)
+                    if (_state.value.decodeMode != label) {
+                        _state.value = _state.value.copy(decodeMode = label)
+                    }
+                }
             }
         )
     }
 
-    private fun usbDecodeLabel(tier: com.musicplayer.usbexclusive.model.RouteTier): String = when (tier) {
-        com.musicplayer.usbexclusive.model.RouteTier.USB_DIRECT -> I18n.l("USB Direct·位完美", "USB Direct·bit-perfect")
-        com.musicplayer.usbexclusive.model.RouteTier.API34_BIT_PERFECT -> I18n.l("官方 BIT_PERFECT", "Official BIT_PERFECT")
-        com.musicplayer.usbexclusive.model.RouteTier.AAUDIO_EXCLUSIVE -> I18n.l("AAudio 独占", "AAudio exclusive")
-        com.musicplayer.usbexclusive.model.RouteTier.AUDIOTRACK_HIRES -> I18n.l("AudioTrack Hi-Res", "AudioTrack Hi-Res")
-        else -> I18n.l("USB 独占", "USB exclusive")
+    private fun usbDecodeLabel(report: com.musicplayer.usbexclusive.model.OutputSessionReport): String = when (report.routeTier) {
+        com.musicplayer.usbexclusive.model.RouteTier.USB_DIRECT -> when {
+            report.isStrictlyBitPerfect && report.bitPerfectBlocker == null ->
+                I18n.l("USB Direct·位完美", "USB Direct·bit-perfect")
+            report.volumeMode == com.musicplayer.usbexclusive.model.VolumeMode.SOFTWARE_FALLBACK ->
+                I18n.l("USB Direct·软音量", "USB Direct·SW vol")
+            else ->
+                I18n.l("USB Direct", "USB Direct")
+        }
+        com.musicplayer.usbexclusive.model.RouteTier.API34_BIT_PERFECT ->
+            I18n.l("API34·平台位完美", "API34·platform BP")
+        com.musicplayer.usbexclusive.model.RouteTier.AAUDIO_EXCLUSIVE ->
+            I18n.l("AAudio·非全局", "AAudio·app-level")
+        com.musicplayer.usbexclusive.model.RouteTier.AUDIOTRACK_HIRES ->
+            I18n.l("AudioTrack Hi-Res", "AudioTrack Hi-Res")
+        else -> I18n.l("USB 输出", "USB output")
     }
 
-    private fun handleUsbLost(item: MediaItem?, positionMs: Long) {
+    private fun handleUsbLost(item: MediaItem?, positionMs: Long, allowFallback: Boolean) {
         usbActive = false
         usbDurationMs = 0L
-        if (item == null || item.isVideo) {
+        if (positionMs > 0L) lastKnownPosMs = positionMs
+        if (!allowFallback || item == null || item.isVideo) {
+            wantPlaying = false
             _state.value = _state.value.copy(playing = false, buffering = false, opening = false)
             return
         }
@@ -1007,6 +1031,7 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
             if (turboActive) {
                 turbo?.setVideoActive(!audioOnly && !backgroundSuspended)
                 mainHandler.post { applyTurboAspect() }
+                if (watchdog == null) startWatchdog(playSeq)
             }
             return
         }
@@ -1075,12 +1100,17 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
             turboTextureView = null
             turboSurfaceRef = null
             turboSurfaceControlRef = null
-            turboTextureSurface?.let { runCatching { it.release() } }
+            val oldTex = turboTextureSurface
             turboTextureSurface = null
             val epoch = nextSurfaceEpoch()
             turboLastBoundEpoch = epoch
-            // 只释放旧 Surface 的视频解码器，音频 codec / AudioTrack / 时钟不动
-            turbo?.setSurface(null, mirror, epoch)
+            // 只释放旧 Surface 的视频解码器，等解码器解绑完成后再 release 旧 Texture Surface
+            val core = turbo
+            if (core != null) {
+                core.setSurface(null, mirror, epoch) { oldTex?.let { runCatching { it.release() } } }
+            } else {
+                oldTex?.let { runCatching { it.release() } }
+            }
             turboSurfaceInvalidSinceMs = SystemClock.elapsedRealtime()
             turboWaitTicks = 0
             attached = false
@@ -1511,13 +1541,13 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
         turboSurfaceControlRef = null
         turboSurfaceRef = null
         turboSurfaceGen++          // 旧 View 的回调全部作废
-        turboTextureSurface?.let { runCatching { it.release() } }
+        val oldTex = turboTextureSurface
         turboTextureSurface = null
         val epoch = nextSurfaceEpoch()
         turboLastBoundEpoch = epoch
         turboLastBindAtMs = SystemClock.elapsedRealtime()
-        // 通知内核当前输出失效并释放旧视频解码器；音频与时钟保持不动
-        core.setSurface(null, mirror, epoch)
+        // 通知内核当前输出失效并释放旧视频解码器；解码器解绑后再释放旧 Texture Surface，避免 UAF
+        core.setSurface(null, mirror, epoch) { oldTex?.let { runCatching { it.release() } } }
         installTurboViews(layout, replacing = true)
         turboSurfaceInvalidSinceMs = SystemClock.elapsedRealtime()
         turboWaitTicks = 0
@@ -1914,19 +1944,22 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
         recoveryVerifyRunnable = null
         pipMachine.onUserOperation()
         if (turbo != null) {
-            // 离开播放页：只停视频解码，音频继续；surface 由系统回收
+            // 离开播放页：只停视频解码，音频继续；旧 Texture Surface 等解码器解绑后再 release
             val epoch = nextSurfaceEpoch()
             turboLastBoundEpoch = epoch
-            turbo?.setSurface(null, mirror, epoch)
+            val oldTex = turboTextureSurface
+            turboTextureSurface = null
+            turbo?.setSurface(null, mirror, epoch) { oldTex?.let { runCatching { it.release() } } }
             turbo?.setVideoActive(false)
             turboSurfaceGen++
             turboSurfaceRef = null
             turboSurfaceControlRef = null
-            turboTextureSurface?.let { runCatching { it.release() } }
-            turboTextureSurface = null
             turboView = null
             turboSurfaceView = null
             turboTextureView = null
+        } else {
+            turboTextureSurface?.let { runCatching { it.release() } }
+            turboTextureSurface = null
         }
         try { player.detachViews() } catch (_: Throwable) {}
         unhookSurface()
@@ -1977,8 +2010,9 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
         cancelRestore()
         setPipActive(true)
         logRecovery("PIP_ACTIVE ${if (turboActive) turbo?.surfaceDiagnostics() else vlcSurfaceSummary()}")
+        verifyPipSurface("pip-entered")
+        // 必须在 surface 绑定之后捕获 guard，避免 ensureTurboSurfaceBound 递增 surfaceGen/taskToken 把延迟复检作废
         val g = pipMachine.captureGuard()
-        verifyPipSurface("pip-entered", g)
         mainHandler.postDelayed({
             if (pipMachine.isGuardCurrent(g)) verifyPipSurface("pip-entered+900", g)
         }, 900L)
@@ -1986,7 +2020,7 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
 
     /** onPictureInPictureModeChanged(false) 的第一步：进入 EXITING_PIP，开始窗口恢复。 */
     fun onPipExiting(): RecoveryGuard? {
-        val g = pipMachine.onPipExiting() ?: return null
+        if (pipMachine.onPipExiting() == null) return null
         logRecovery("PIP_EXITING start")
         pipActive = false
         hostResumed = true
@@ -2010,28 +2044,39 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
                 // 不用固定的 900ms reopen：新 Surface 就绪回调 + verify + 看门狗按真实新帧决定是否恢复
             }
         }
-        // 延迟确认任务带 guard：播放会话 / Surface 代次 / 用户操作都会让它失效
+        // 关键修复：ensureTurboSurfaceBound / ensureVlcSurfaceBound 可能递增 surfaceGen 与 taskToken，
+        // 必须在其之后重新捕获 guard，否则所有延迟确认与随后的 onPipExited(g) 都会被误判过期，
+        // 导致 pipMachine 永久卡在 EXITING_PIP 死锁状态。
+        val g = pipMachine.captureGuard()
         for ((delay, reason) in listOf(360L to "pip-exit-360", 1100L to "pip-exit-1100")) {
             mainHandler.postDelayed({
-                if (!pipMachine.isGuardCurrent(g)) return@postDelayed
-                verifyPipSurface(reason, g)
+                if (!pipMachine.isSessionCurrent(g.sessionId)) return@postDelayed
+                if (pipActive) return@postDelayed
+                if (pipMachine.isGuardCurrent(g) ||
+                    pipMachine.currentPhase() == PlaybackPhase.EXITING_PIP
+                ) {
+                    verifyPipSurface(reason)
+                }
             }, delay)
         }
         return g
     }
 
-    /** 退出 PiP 的最后一步：若期间没有恢复任务，过渡收尾回 NORMAL_PLAYBACK。 */
+    /** 退出 PiP 的最后一步：若期间没有重新进入 PiP，过渡收尾回 NORMAL_PLAYBACK。 */
     fun onPipExited(guard: RecoveryGuard? = null) {
-        if (guard != null && !pipMachine.isGuardCurrent(guard)) {
-            logRecovery("onPipExited ignored: stale guard")
+        val targetSession = guard?.sessionId ?: pipMachine.currentSessionId()
+        if (!pipMachine.isSessionCurrent(targetSession)) {
+            logRecovery("onPipExited ignored: stale session")
             return
         }
+        if (pipActive) return
         pipActive = false
         hostResumed = true
         mainHandler.postDelayed({
-            if (guard != null && !pipMachine.isGuardCurrent(guard)) return@postDelayed
+            if (!pipMachine.isSessionCurrent(targetSession)) return@postDelayed
+            if (pipActive) return@postDelayed
             if (pipMachine.currentPhase() == PlaybackPhase.EXITING_PIP) {
-                pipMachine.onPipExitSettled()
+                pipMachine.onPipExitSettled(targetSession)
                 logRecovery("PIP exit settled -> ${pipMachine.currentPhase()}")
             }
         }, 1_400L)
@@ -2934,6 +2979,20 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
     }
     /** 供通知栏切歌校验：避免后台重复驱动引擎 */
     fun currentItemKey(): String? = currentItem?.let { "${it.id}_${it.type}" }
+
+    @Volatile private var activeUiPlayToken: Int = -1
+
+    /** 记录当前 UI 会话对应的 playToken，区分「新建会话」与「从首页/设置返回同一活跃会话」。 */
+    fun markSessionToken(token: Int) { activeUiPlayToken = token }
+
+    /** 判断引擎是否正在运行完全相同的 (item, playToken) 会话，避免返回播放页时误重播。 */
+    fun isSessionActive(item: MediaItem, token: Int): Boolean {
+        if (token < 0 || activeUiPlayToken != token) return false
+        if (currentItemKey() != "${item.id}_${item.type}") return false
+        val s = _state.value
+        return sessionActive || s.playing || s.opening || s.buffering || usbActive || turboActive
+    }
+
     fun clearError() { _state.value = _state.value.copy(error = null) }
     /** 本会话是否明确要求软件解码（自定义内核=软件解码，或尚未起播但设置即为软解）。 */
     private fun sessionWantsSoftware(): Boolean =
@@ -3225,6 +3284,10 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
     fun addSubtitle(path: String): Boolean {
         val p = prepareSubtitle(path) ?: return false
         extraSubtitle = p
+        if (turboActive) {
+            fallbackFromTurbo("subtitle-requested", silent = true)
+            return true
+        }
         scheduleRestore()
         return true
     }
@@ -3232,18 +3295,28 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
     fun clearSubtitle() {
         extraSubtitle = null
         // 只关闭字幕轨，不重开媒体，避免不必要的 vout 重建
-        runCatching { player.setSpuTrack(-1) }
+        if (!turboActive) runCatching { player.setSpuTrack(-1) }
     }
 
     fun currentSubtitle(): String? = extraSubtitle
 
-    fun spuTracks(): List<TrackInfo> = try {
+    fun spuTracks(): List<TrackInfo> = if (turboActive) emptyList() else try {
         player.spuTracks?.map { TrackInfo(it.id, it.name) } ?: emptyList()
     } catch (_: Throwable) { emptyList() }
 
-    fun setSpuTrack(id: Int) { runCatching { player.setSpuTrack(id) } }
+    fun setSpuTrack(id: Int) {
+        if (turboActive) {
+            if (id >= 0) fallbackFromTurbo("subtitle-track", silent = true)
+            return
+        }
+        runCatching { player.setSpuTrack(id) }
+    }
 
     fun setSubtitleEnabled(on: Boolean) {
+        if (turboActive) {
+            if (on) fallbackFromTurbo("subtitle-enabled", silent = true)
+            return
+        }
         try {
             if (!on) player.setSpuTrack(-1)
             else {
@@ -3388,17 +3461,20 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
             runCatching { player.detachViews() }
         }
         val gen = ++turboSurfaceGen
-        // 旧 Surface 立即作废；内核只释放视频解码器，音频继续
-        if (turbo != null) {
+        // 旧 Surface 立即作废；等内核视频解码器解绑完成后再 release 旧 Texture Surface
+        val oldTex = turboTextureSurface
+        turboTextureSurface = null
+        val existingCore = turbo
+        if (existingCore != null) {
             val epoch = nextSurfaceEpoch()
             turboLastBoundEpoch = epoch
             turboLastBindAtMs = SystemClock.elapsedRealtime()
-            turbo?.setSurface(null, mirror, epoch)
+            existingCore.setSurface(null, mirror, epoch) { oldTex?.let { runCatching { it.release() } } }
+        } else {
+            oldTex?.let { runCatching { it.release() } }
         }
         turboSurfaceRef = null
         turboSurfaceControlRef = null
-        turboTextureSurface?.let { runCatching { it.release() } }
-        turboTextureSurface = null
         turboSurfaceInvalidSinceMs = SystemClock.elapsedRealtime()
         turboWaitTicks = 0
         val lp = FrameLayout.LayoutParams(
@@ -3425,9 +3501,14 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
                     turboLastBoundEpoch = epoch
                     turboSurfaceInvalidSinceMs = SystemClock.elapsedRealtime()
                     turboWaitTicks = 0
-                    turboTextureSurface?.let { runCatching { it.release() } }
+                    val staleTex = turboTextureSurface
                     turboTextureSurface = null
-                    turbo?.setSurface(null, true, epoch)
+                    val c = turbo
+                    if (c != null) {
+                        c.setSurface(null, true, epoch) { staleTex?.let { runCatching { it.release() } } }
+                    } else {
+                        staleTex?.let { runCatching { it.release() } }
+                    }
                     logRecovery("turbo texture destroyed gen=$gen -> output invalid")
                     return true
                 }
@@ -3882,9 +3963,14 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
             turboView = null
             turboSurfaceView = null
             turboTextureView = null
+            turboSurfaceRef = null
+            turboSurfaceControlRef = null
+            turboTextureSurface?.let { runCatching { it.release() } }
+            turboTextureSurface = null
         }
         backgroundSuspended = false
         sessionActive = false
+        activeUiPlayToken = -1
         wantPlaying = false
         lastErrorWasRecovery = false
         vlcEnded = false
@@ -3912,6 +3998,7 @@ class VlcEngine(private val context: Context, private var settings: PlayerSettin
         cancelSurfaceWait()
         stopWatchdog()
         detach()
+        mainHandler.removeCallbacksAndMessages(null)
         // v3.31：Activity.onDestroy 在主线程调用本函数。4K / 损坏文件 / 网络流上
         // player.stop() + player.release() + libVLC.release() 可能阻塞数百毫秒到数秒，
         // 放在主线程就是「退出时卡死 / ANR」。视图解绑（必须主线程）已在上面完成，

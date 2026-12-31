@@ -82,15 +82,20 @@ object HeaderClassifier {
         // WebM / Matroska EBML
         if (body.size >= 4 && body[0] == 0x1A.toByte() && body[1] == 0x45.toByte() &&
             body[2] == 0xDF.toByte() && body[3] == 0xA3.toByte()) return HeaderKind.WEBM
-        // MPEG-TS sync byte 0x47, 188-byte packet cadence
-        if (body.size >= 188 && body[0] == 0x47.toByte() && body[188] == 0x47.toByte()) return HeaderKind.MPEG_TS
-        if (body.size >= 3 && body[0] == 0xFF.toByte() && (body[1].toInt() and 0xE0) == 0xE0) return HeaderKind.MPEG_TS
+        // MPEG-TS sync byte 0x47, 188-byte packet cadence (needs index 188 -> size >= 189)
+        if (body.size >= 189 && body[0] == 0x47.toByte() && body[188] == 0x47.toByte()) return HeaderKind.MPEG_TS
+        // Check image magic BEFORE 0xFF audio sync word so JPEG (FF D8 FF) is never misclassified
         if (body.size >= 3 && body[0] == 0xFF.toByte() && body[1] == 0xD8.toByte() && body[2] == 0xFF.toByte()) return HeaderKind.IMAGE
         if (body.size >= 8 && body[0] == 0x89.toByte() && String(body.copyOfRange(1, 4), Charsets.ISO_8859_1) == "PNG") return HeaderKind.IMAGE
         if (body.size >= 12 && String(body.copyOfRange(0, 4), Charsets.ISO_8859_1) == "RIFF" &&
             String(body.copyOfRange(8, 12), Charsets.ISO_8859_1) == "WEBP") return HeaderKind.IMAGE
         if (body.size >= 6 && (String(body.copyOfRange(0, 6), Charsets.ISO_8859_1) == "GIF87a" ||
                 String(body.copyOfRange(0, 6), Charsets.ISO_8859_1) == "GIF89a")) return HeaderKind.IMAGE
+        // MP3 / ADTS AAC audio frame sync (FF E0..FF, excluding JPEG FF D8 above) or ID3 tag
+        if (body.size >= 3 && ((body[0] == 0xFF.toByte() && (body[1].toInt() and 0xE0) == 0xE0) ||
+                (body[0] == 'I'.code.toByte() && body[1] == 'D'.code.toByte() && body[2] == '3'.code.toByte()))) {
+            return HeaderKind.AUDIO
+        }
         return when {
             ct.startsWith("video/mp4") || ct == "application/mp4" -> HeaderKind.MP4
             ct.contains("mpegurl") -> HeaderKind.HLS

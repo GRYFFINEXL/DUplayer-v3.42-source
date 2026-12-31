@@ -72,12 +72,15 @@ private:
     void handleError(int32_t error);
 
     std::mutex mutex_;
+    std::mutex writeMutex_;
     AAudioStream* stream_ = nullptr;
     int32_t bytesPerFrame_ = 4;
     int32_t requestedFormatCode_ = 0;
+    int32_t actualFormatCode_ = 0;
     int32_t actualBytesPerSample_ = 0;
     bool started_ = false;
     std::vector<uint8_t> convertScratch_;
+    std::atomic<bool> closing_{false};
     std::atomic<bool> disconnected_{false};
 
     std::mutex cbMutex_;

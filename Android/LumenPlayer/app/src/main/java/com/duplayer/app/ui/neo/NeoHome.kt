@@ -86,7 +86,7 @@ fun NeoHomeScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { vm.refreshPermission() }
 
-    LaunchedEffect(Unit) { vm.setTab(settings.defaultTab) }
+    LaunchedEffect(Unit) { vm.ensureMedia() }
     val perms = remember {
         if (Build.VERSION.SDK_INT >= 33)
             arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)

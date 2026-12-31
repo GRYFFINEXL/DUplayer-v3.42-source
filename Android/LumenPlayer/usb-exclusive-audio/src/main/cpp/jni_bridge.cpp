@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "aaudio_exclusive_engine.h"
@@ -18,52 +19,86 @@ public:
     ~JniCallbackRef() { clear(); }
 
     void set(JNIEnv* env, jobject obj, const char* methodName) {
-        clear();
-        if (!env || !obj) return;
-        globalObj_ = env->NewGlobalRef(obj);
-        jclass cls = env->GetObjectClass(obj);
-        if (cls) {
-            methodId_ = env->GetMethodID(cls, methodName, "(I)V");
-            env->DeleteLocalRef(cls);
+        jobject newGlobal = nullptr;
+        jmethodID newMethod = nullptr;
+        if (env && obj) {
+            newGlobal = env->NewGlobalRef(obj);
+            jclass cls = env->GetObjectClass(obj);
+            if (cls) {
+                newMethod = env->GetMethodID(cls, methodName, "(I)V");
+                env->DeleteLocalRef(cls);
+            }
+            if (!newMethod && newGlobal) {
+                env->DeleteGlobalRef(newGlobal);
+                newGlobal = nullptr;
+            }
+        }
+        jobject oldGlobal = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            oldGlobal = globalObj_;
+            globalObj_ = newGlobal;
+            methodId_ = newMethod;
+        }
+        if (oldGlobal && env) {
+            env->DeleteGlobalRef(oldGlobal);
+        } else if (oldGlobal) {
+            deleteGlobalRefDetached(oldGlobal);
         }
     }
 
     void clear() {
-        if (!globalObj_ || !gJavaVm) {
+        jobject oldGlobal = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            oldGlobal = globalObj_;
             globalObj_ = nullptr;
             methodId_ = nullptr;
-            return;
         }
-        JNIEnv* env = nullptr;
-        bool attached = false;
-        if (gJavaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-            if (gJavaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
-                globalObj_ = nullptr;
-                methodId_ = nullptr;
-                return;
-            }
-            attached = true;
+        if (oldGlobal) {
+            deleteGlobalRefDetached(oldGlobal);
         }
-        env->DeleteGlobalRef(globalObj_);
-        globalObj_ = nullptr;
-        methodId_ = nullptr;
-        if (attached) gJavaVm->DetachCurrentThread();
     }
 
     void invoke(int32_t code) {
-        if (!globalObj_ || !methodId_ || !gJavaVm) return;
+        if (!gJavaVm) return;
         JNIEnv* env = nullptr;
         bool attached = false;
         if (gJavaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
             if (gJavaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
             attached = true;
         }
-        env->CallVoidMethod(globalObj_, methodId_, static_cast<jint>(code));
-        if (env->ExceptionCheck()) env->ExceptionClear();
+        jobject localObj = nullptr;
+        jmethodID mid = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (globalObj_ && methodId_) {
+                localObj = env->NewLocalRef(globalObj_);
+                mid = methodId_;
+            }
+        }
+        if (localObj && mid) {
+            env->CallVoidMethod(localObj, mid, static_cast<jint>(code));
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(localObj);
+        }
         if (attached) gJavaVm->DetachCurrentThread();
     }
 
 private:
+    static void deleteGlobalRefDetached(jobject ref) {
+        if (!ref || !gJavaVm) return;
+        JNIEnv* env = nullptr;
+        bool attached = false;
+        if (gJavaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (gJavaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+            attached = true;
+        }
+        env->DeleteGlobalRef(ref);
+        if (attached) gJavaVm->DetachCurrentThread();
+    }
+
+    std::mutex mu_;
     jobject globalObj_ = nullptr;
     jmethodID methodId_ = nullptr;
 };
@@ -177,7 +212,9 @@ Java_com_musicplayer_usbexclusive_backend_NativeBridges_nativeAAudioWrite(
     jint length
 ) {
     auto* holder = reinterpret_cast<AAudioHolder*>(handle);
-    if (!holder || !data || length <= 0) return -1;
+    if (!holder || !data || offset < 0 || length <= 0) return -1;
+    const jsize arrLen = env->GetArrayLength(data);
+    if (offset > arrLen || length > arrLen - offset) return -1;
     jbyte* ptr = env->GetByteArrayElements(data, nullptr);
     if (!ptr) return -1;
     const int32_t written = holder->engine.writeBytes(
@@ -358,7 +395,9 @@ Java_com_musicplayer_usbexclusive_backend_NativeBridges_nativeUsbDirectWrite(
     jint length
 ) {
     auto* holder = reinterpret_cast<UsbDirectHolder*>(handle);
-    if (!holder || !data || length <= 0) return -1;
+    if (!holder || !data || offset < 0 || length <= 0) return -1;
+    const jsize arrLen = env->GetArrayLength(data);
+    if (offset > arrLen || length > arrLen - offset) return -1;
     jbyte* ptr = env->GetByteArrayElements(data, nullptr);
     if (!ptr) return -1;
     const int32_t written = holder->engine.writeBytes(
@@ -465,12 +504,30 @@ Java_com_musicplayer_usbexclusive_backend_NativeBridges_nativePackDoP32(
     jbyteArray dst,
     jint dstOff
 ) {
-    if (!src || !dst || srcBytes <= 0 || channels <= 0) {
+    if (!src || !dst || srcOff < 0 || dstOff < 0 || srcBytes <= 0 || channels <= 0) {
+        int32_t err[2] = {0, markerToggleState};
+        return makeIntArray(env, err, 2);
+    }
+    const jsize srcLen = env->GetArrayLength(src);
+    const jsize dstLen = env->GetArrayLength(dst);
+    if (srcOff > srcLen || srcBytes > srcLen - srcOff || dstOff > dstLen) {
+        int32_t err[2] = {0, markerToggleState};
+        return makeIntArray(env, err, 2);
+    }
+    const size_t groupIn = static_cast<size_t>(channels) * 2u;
+    const size_t neededDst = (static_cast<size_t>(srcBytes) / groupIn) * static_cast<size_t>(channels) * 4u;
+    if (neededDst > static_cast<size_t>(dstLen - dstOff)) {
         int32_t err[2] = {0, markerToggleState};
         return makeIntArray(env, err, 2);
     }
     jbyte* sPtr = env->GetByteArrayElements(src, nullptr);
     jbyte* dPtr = env->GetByteArrayElements(dst, nullptr);
+    if (!sPtr || !dPtr) {
+        if (sPtr) env->ReleaseByteArrayElements(src, sPtr, JNI_ABORT);
+        if (dPtr) env->ReleaseByteArrayElements(dst, dPtr, JNI_ABORT);
+        int32_t err[2] = {0, markerToggleState};
+        return makeIntArray(env, err, 2);
+    }
     usb_exclusive::DsdPacker packer;
     packer.setMarkerToggle(markerToggleState);
     const size_t written = packer.packDoP32(

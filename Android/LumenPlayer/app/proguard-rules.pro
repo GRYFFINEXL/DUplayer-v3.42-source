@@ -53,3 +53,8 @@
 -keep class com.yausername.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
 -keep class org.apache.commons.compress.utils.** { *; }
+
+# ---- v3.43 WebView JavascriptInterface 桥方法保护 ----
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

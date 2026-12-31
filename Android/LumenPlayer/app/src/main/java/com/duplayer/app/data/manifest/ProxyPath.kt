@@ -43,8 +43,8 @@ interface TunDetector { fun vpnActive(): Boolean }
 object ProxyPathResolver {
     /** 常见本地代理端口（Clash / V2Ray / Surge / Shadowsocks / mitmproxy / privoxy …）。 */
     val COMMON_PORTS = intArrayOf(7890, 7891, 7897, 1080, 10808, 10809, 8080, 8888, 8889, 3128, 2080, 20171, 33210)
-    val HTTP_FIRST = intArrayOf(7890, 7891, 7897, 8080, 8888, 3128, 2080, 20171, 33210)
-    val SOCKS_FIRST = intArrayOf(10808, 10809, 1080, 7890, 7891, 7897)
+    val HTTP_FIRST = intArrayOf(7890, 7897, 8080, 8888, 3128, 2080, 20171, 33210)
+    val SOCKS_FIRST = intArrayOf(10808, 10809, 1080, 7891, 7890, 7897)
 
     fun detectLocal(
         scanner: LocalPortScanner?,
@@ -179,8 +179,8 @@ object ProxyPathResolver {
 /** 动态构建 YouTube fallback 客户端：只用当前 yt-dlp 版本实际支持的名称，优先默认客户端。 */
 object YouTubeClients {
     private val PREFERENCE = listOf(
-        "web_safari", "android_vr", "tv", "ios", "mweb", "web_embedded", "web", "tv_simply",
-        "android", "mweb_safari"
+        "tv_samsung", "tv_downgraded", "tv", "web_safari", "android_vr", "web",
+        "ios", "visionos", "mweb", "tv_simply", "web_embedded", "android", "mweb_safari"
     )
     private val REMOVED = setOf("tv_embedded", "android_sdkless")
 

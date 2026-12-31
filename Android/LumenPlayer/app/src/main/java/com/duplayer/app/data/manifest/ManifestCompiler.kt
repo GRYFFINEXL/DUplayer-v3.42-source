@@ -56,8 +56,12 @@ object ManifestCompiler {
                         backups = (old.backups + v.backups + v.url).distinct().filter { it != old.url },
                         width = old.width ?: v.width, height = old.height ?: v.height,
                         fps = old.fps ?: v.fps, bitrateKbps = old.bitrateKbps ?: v.bitrateKbps,
+                        vcodec = old.vcodec?.takeIf { it != "none" && it != "unknown" } ?: v.vcodec,
+                        acodec = old.acodec?.takeIf { it != "none" && it != "unknown" } ?: v.acodec,
                         sizeBytes = old.sizeBytes ?: v.sizeBytes,
                         audioUrl = old.audioUrl ?: v.audioUrl,
+                        audioHeaders = old.audioHeaders.ifEmpty { v.audioHeaders },
+                        audioMime = old.audioMime ?: v.audioMime,
                         requiresSeparateAudio = old.requiresSeparateAudio || v.requiresSeparateAudio
                     )
                 }
@@ -141,8 +145,15 @@ object ManifestCompiler {
         )
     }
 
+    /** 探测明确失败（401/403/429/5xx/超时）的候选降序排到已验证或未探测候选之后，避免首播命中 403。 */
+    private fun probeFailurePenalty(c: VideoCandidate): Int {
+        val p = c.probe ?: return 0
+        return if (p.valid) 0 else 1
+    }
+
     /** 真实像素分辨率、帧率、码率与播放兼容性共同决定顺序；同分辨率优先 H.264/AAC MP4。 */
-    fun ranking(): Comparator<VideoCandidate> = compareByDescending<VideoCandidate> { it.shortSide }
+    fun ranking(): Comparator<VideoCandidate> = compareBy<VideoCandidate> { probeFailurePenalty(it) }
+        .thenByDescending { it.shortSide }
         .thenByDescending { it.longSide }
         .thenBy { h264AacMp4Penalty(it) }
         .thenByDescending { it.fps ?: 0.0 }

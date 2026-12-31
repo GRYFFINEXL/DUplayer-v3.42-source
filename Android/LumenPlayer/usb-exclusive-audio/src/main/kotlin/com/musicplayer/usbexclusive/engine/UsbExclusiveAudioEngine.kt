@@ -1068,10 +1068,10 @@ class UsbExclusiveAudioEngine(context: Context) {
                     )
                 }
 
-                // 安全音量：从低阈值缓慢渐入到自动目标（有上限），绝不把耳机音量瞬间推到最大
-                startSafeVolumeRamp(backend, finalReport)
-
+                // 必须先绑定 activeBackend 再启动安全音量渐入：
+                // applyVolumeFraction 会校验 activeBackend === backend，此前顺序相反导致起播首帧跳过 -40dB 衰减！
                 activeBackend = backend
+                startSafeVolumeRamp(backend, finalReport)
                 _uiState.update {
                     it.copy(
                         activeReport = finalReport,

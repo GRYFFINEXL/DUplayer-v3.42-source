@@ -43,6 +43,7 @@ import com.duplayer.app.ui.glass.GlassSurface
 import com.duplayer.app.ui.glass.liquidGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.videolan.libvlc.util.VLCVideoLayout
 import kotlin.math.abs
@@ -59,6 +60,7 @@ fun PlayerScreen(
     hasNext: Boolean,
     hasPrev: Boolean,
     pipMode: Boolean,
+    isFullscreen: Boolean = false,
     onNext: () -> Unit,
     onPrev: () -> Unit,
     onBack: () -> Unit,
@@ -70,6 +72,7 @@ fun PlayerScreen(
     onSubtitleImported: (String) -> Unit
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val es by engine.state.collectAsState()
     val s by store.state.collectAsState()
 
@@ -90,23 +93,36 @@ fun PlayerScreen(
     var sleepLeft by remember { mutableIntStateOf(0) }
     var albumArt by remember(item.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var coverVersion by remember { mutableIntStateOf(0) }
+    var subRefresh by remember { mutableIntStateOf(0) }
     var exporting by remember { mutableStateOf(false) }
     var exportMsg by remember { mutableStateOf<String?>(null) }
 
     val audioOnly = s.audioOnlyMode && item.isVideo
     val showVideoStage = item.isVideo && !audioOnly
 
+    androidx.activity.compose.BackHandler(enabled = panel != null || decoderPicker) {
+        if (decoderPicker) decoderPicker = false else panel = null
+    }
+
     val subPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try { ctx.contentResolver.takePersistableUriPermission(
-                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
-            val path = store.importSubtitle(uri)
-            if (path != null) {
-                val ok = engine.addSubtitle(path)
-                toast = if (ok) T.subLoaded else T.subFailed
-            } else toast = T.subFailed + " (SRT/ASS/VTT)"
+            scope.launch {
+                val path = withContext(Dispatchers.IO) {
+                    try { ctx.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
+                    store.importSubtitle(uri)
+                }
+                if (path != null) {
+                    val ok = engine.addSubtitle(path)
+                    if (ok) {
+                        subRefresh++
+                        onSubtitleImported(path)
+                    }
+                    toast = if (ok) T.subLoaded else T.subFailed
+                } else toast = T.subFailed + " (SRT/ASS/VTT)"
+            }
         }
     }
 
@@ -114,10 +130,14 @@ fun PlayerScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try { ctx.contentResolver.takePersistableUriPermission(
-                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
-            val p = store.importCover(item.id, uri)
-            if (p != null) { coverVersion++; toast = T.coverSaved } else toast = T.exportFail
+            scope.launch {
+                val p = withContext(Dispatchers.IO) {
+                    try { ctx.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
+                    store.importCover(item.id, uri)
+                }
+                if (p != null) { coverVersion++; toast = T.coverSaved } else toast = T.exportFail
+            }
         }
     }
 
@@ -143,15 +163,21 @@ fun PlayerScreen(
         }
     }
 
-    // ---- 播放新条目 / 应用长按菜单的播放设置 ----
+    // ---- 播放新条目 / 应用长按菜单的播放设置（同会话返回不重播） ----
     LaunchedEffect(item.id, playToken) {
         showControls = true
         panel = null
+        gestureHint = null
+        if (engine.isSessionActive(item, playToken)) {
+            position = engine.getTime()
+            val l = engine.getLength()
+            if (l > 0) duration = l
+            return@LaunchedEffect
+        }
         position = 0L
         duration = item.duration
         speed = playOptions.speed ?: s.defaultSpeed
-        gestureHint = null
-        val resume = if (s.resumePlayback) store.getPosition(item.id) else 0L
+        val resume = if (s.resumePlayback) store.getPosition(item) else 0L
         // 音频修复：MediaStore 对 MP3 / VBR / 拼接文件常把 duration 误报成几秒甚至 0，
         // 旧条件 resume < item.duration - 3000 会把合法的续播位置误判为「已播到片尾」而丢弃，
         // 表现为只有音频返回后从头播、视频正常。
@@ -159,10 +185,11 @@ fun PlayerScreen(
         val start = playOptions.startMs ?: if (resume > 3000) resume else s.skipIntroSec * 1000L
         if (!item.isVideo) engine.detach()
         delay(100)
+        engine.markSessionToken(playToken)
         engine.play(item, start)
         engine.setSpeed(speed)
         if (volume <= 0) volume = 100
-        engine.setVolume(volume)
+        if (!engine.isUsbActive()) engine.setVolume(volume)
         engine.applyAspect(playOptions.aspect?.let { AspectMode.from(it) }
             ?: AspectMode.from(s.aspect))
         if (playOptions.forceSoft) {
@@ -170,7 +197,9 @@ fun PlayerScreen(
             engine.retrySoftware()
             toast = str("已强制软解播放", "Software decoding")
         }
-        if (start > 0 && resume > 0) toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        if (start > 0 && (resume > 0 || (playOptions.startMs ?: 0L) > 0L)) {
+            toast = "${T.resumeToast} ${formatDuration(start)} ${T.continuePlay}"
+        }
     }
 
     // ---- Playing 后于主线程统一下发所有 native 参数（避免 VLC 回调线程死锁） ----
@@ -207,15 +236,15 @@ fun PlayerScreen(
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
     LaunchedEffect(exportMsg) { if (exportMsg != null) { delay(4000); exportMsg = null } }
 
-    // ---- 仅做补充保存，绝不清除进度 ----
-    // 致命 bug：leavePlayer() 先保存位置再 engine.stop()，随后本 onDispose 会用已归零的
-    // getTime() 走到 clearPosition，把刚保存的续播位置删掉 → 返回再打开总是从头播。
-    DisposableEffect(item.id) {
+    // ---- 仅做补充保存，绝不清除进度；时长仅信引擎真实长度而非 MediaStore 估算值 ----
+    DisposableEffect(item.id, item.type) {
         onDispose {
             if (s.resumePlayback) {
-                val t = engine.getTime()
-                if (t > 3000 && (duration <= 0 || t < duration - 3000))
-                    store.setPosition(item.id, t)
+                val t = runCatching { engine.getTime() }.getOrDefault(0L)
+                val realLen = runCatching { engine.getLength() }.getOrDefault(0L)
+                if (t > 3000L && (realLen <= 0L || t < realLen - 3000L)) {
+                    store.setPosition(item, t)
+                }
             }
         }
     }
@@ -254,12 +283,17 @@ fun PlayerScreen(
     // ============ 主界面 ============
     // 关键：视频 Surface 始终存在且是第一个子节点；PiP 进出、纯音频模式切换
     // 都不销毁/重建 SurfaceView → 杜绝黑屏、卡死与渲染线程 ANR。
+    val gcfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+    val gtier = com.duplayer.app.ui.glass.LocalGlassTier.current
+    val audioStageGlass = !showVideoStage &&
+        gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID &&
+        com.duplayer.app.ui.glass.GlassCapabilities.canRefract(gtier)
     val stage = rememberLayerBackdrop()
-    ClassicStageBox(if (showVideoStage) null else stage) {
+    ClassicStageBox(if (audioStageGlass) stage else null) {
         if (item.isVideo) DuVideoSurface(engine, mirror = s.mirrorFlip && !audioOnly, gen = es.kernelGen)
         if (!showVideoStage) {
             // 舞台是控件的兄弟节点，控件玻璃采样它是安全的
-            Box(Modifier.fillMaxSize().layerBackdrop(stage)) {
+            Box(Modifier.fillMaxSize().then(if (audioStageGlass) Modifier.layerBackdrop(stage) else Modifier)) {
             AudioStage(
                 item = item, albumArt = albumArt, playing = es.playing,
                 intensity = s.glowIntensity, audioOnly = audioOnly
@@ -282,7 +316,12 @@ fun PlayerScreen(
                         .pointerInput(Unit) {
                             var accX = 0f; var accY = 0f; var mode = 0; var startX = 0f
                             detectDragGestures(
-                                onDragStart = { o -> accX = 0f; accY = 0f; mode = 0; startX = o.x },
+                                onDragStart = { o ->
+                                    accX = 0f; accY = 0f; mode = 0; startX = o.x
+                                    dragValue = if (duration > 0L) {
+                                        (position.toFloat() / duration).coerceIn(0f, 1f)
+                                    } else 0f
+                                },
                                 onDrag = { change, drag ->
                                     change.consume(); accX += drag.x; accY += drag.y
                                     if (mode == 0 && (abs(accX) > 14f || abs(accY) > 14f)) {
@@ -294,11 +333,13 @@ fun PlayerScreen(
                                     }
                                     when (mode) {
                                         1 -> {
-                                            val delta = (drag.x / size.width) * duration * 1.6f
-                                            dragValue = ((dragValue * duration + delta) / duration)
-                                                .coerceIn(0f, 1f)
-                                            seeking = true
-                                            gestureHint = "${T.seekTo} ${formatDuration((dragValue * duration).toLong())}"
+                                            if (duration > 0L && size.width > 0) {
+                                                val delta = (drag.x / size.width) * duration * 1.6f
+                                                dragValue = ((dragValue * duration + delta) / duration)
+                                                    .coerceIn(0f, 1f)
+                                                seeking = true
+                                                gestureHint = "${T.seekTo} ${formatDuration((dragValue * duration).toLong())}"
+                                            }
                                         }
                                         2 -> {
                                             val maxV = if (s.volumeBoost) 200 else 100
@@ -315,12 +356,15 @@ fun PlayerScreen(
                                     }
                                 },
                                 onDragEnd = {
-                                    if (mode == 1 && seeking) {
+                                    if (mode == 1 && seeking && duration > 0L) {
                                         val target = (dragValue * duration).toLong()
                                         engine.seek(target); position = target
                                     }
                                     seeking = false; mode = 0; gestureHint = null
                                     showControls = true
+                                },
+                                onDragCancel = {
+                                    seeking = false; mode = 0; gestureHint = null
                                 }
                             )
                         }
@@ -338,6 +382,7 @@ fun PlayerScreen(
                     item = item, decodeMode = es.decodeMode,
                     onDecodeClick = { decoderPicker = true },
                     audioOnly = audioOnly,
+                    glassActive = audioStageGlass,
                     onBack = onBack,
                     onSettings = onSettings,
                     onLock = { locked = true; showControls = false },
@@ -349,10 +394,10 @@ fun PlayerScreen(
 
             // 控件隐藏时保留一个极小的圆形返回按钮（随时可退出，不遮挡画面）
             if (!showControls && !locked) {
-                Box(Modifier.align(Alignment.TopStart).statusBarsPadding()
+                Box(Modifier.align(Alignment.TopStart).statusBarsPadding().displayCutoutPadding()
                     .padding(start = 10.dp, top = 8.dp)) {
                     Surface(
-                        shape = CircleShape, color = Color.Black.copy(0.38f),
+                        shape = CircleShape, color = Color.Black.copy(if (audioStageGlass) 0.24f else 0.38f),
                         border = BorderStroke(1.dp, Color.White.copy(0.22f)),
                         modifier = Modifier.size(34.dp).clickable { onBack() }
                             .liquidGlass(GlassRole.Capsule)
@@ -379,7 +424,7 @@ fun PlayerScreen(
 
             if (locked) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Surface(shape = CircleShape, color = Color.Black.copy(0.55f),
+                    Surface(shape = CircleShape, color = Color.Black.copy(if (audioStageGlass) 0.30f else 0.55f),
                         border = BorderStroke(1.dp, Cyan.copy(0.5f)),
                         modifier = Modifier.size(56.dp)
                             .clickable { locked = false; showControls = true }
@@ -393,7 +438,8 @@ fun PlayerScreen(
 
             gestureHint?.let {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Surface(shape = RoundedCornerShape(12.dp), color = Color.Black.copy(0.75f),
+                    Surface(shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(if (audioStageGlass) 0.36f else 0.75f),
                         border = BorderStroke(1.dp, Cyan.copy(0.35f)),
                         modifier = Modifier.liquidGlass(GlassRole.Capsule, RoundedCornerShape(12.dp))) {
                         Text(it, Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
@@ -422,7 +468,7 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.Center).offset(y = (-150).dp),
                 enter = fadeIn(), exit = fadeOut()) {
                 Surface(shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF171722).copy(0.94f),
+                    color = Color(0xFF171722).copy(if (audioStageGlass) 0.40f else 0.94f),
                     border = BorderStroke(1.dp, Violet.copy(0.5f)),
                     modifier = Modifier.liquidGlass(GlassRole.Capsule, RoundedCornerShape(20.dp))) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
@@ -449,6 +495,8 @@ fun PlayerScreen(
                     hasNext = hasNext, hasPrev = hasPrev,
                     seeking = seeking, dragValue = dragValue,
                     sleepLeft = sleepLeft, showVideoActions = showVideoStage,
+                    isFullscreen = isFullscreen,
+                    glassActive = audioStageGlass,
                     onSeekChange = { seeking = true; dragValue = it },
                     onSeekCommit = {
                         val target = (dragValue * duration).toLong()
@@ -464,6 +512,16 @@ fun PlayerScreen(
                 }
             }
 
+            // 侧滑功能面板背板：点击外部关闭面板，阻止点击穿透到手势层
+            if (panel != null) {
+                val scrimSink = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(0.28f))
+                        .clickable(interactionSource = scrimSink, indication = null) { panel = null }
+                )
+            }
+
             // 侧滑功能面板
             AnimatedVisibility(
                 visible = panel != null,
@@ -475,8 +533,12 @@ fun PlayerScreen(
                 PlayerPanel(
                     panel = panel ?: "", item = item, queue = queue, engine = engine,
                     settings = s, store = store,
+                    currentSpeed = speed,
+                    subRefresh = subRefresh,
+                    glassActive = audioStageGlass,
                     onClose = { panel = null },
                     onImportSub = { subPicker.launch(arrayOf("*/*")) },
+                    onSubDeleted = { subRefresh++ },
                     onSelectItem = { onSelectItem(it); panel = null },
                     onAspect = { mode ->
                         store.update { it.copy(aspect = mode.name) }
@@ -600,19 +662,20 @@ private fun AudioStage(
 private fun TopBar(
     item: MediaItem, decodeMode: String,
     audioOnly: Boolean,
+    glassActive: Boolean = false,
     onDecodeClick: () -> Unit,
     onBack: () -> Unit, onSettings: () -> Unit,
     onLock: () -> Unit, onPanel: (String) -> Unit,
     onAudioOnly: () -> Unit
 ) {
     Surface(
-        color = Color(0xFF0B0B12).copy(0.92f),
-        border = BorderStroke(1.dp, Color.White.copy(0.08f)),
+        color = Color(0xFF0B0B12).copy(if (glassActive) 0.28f else 0.92f),
+        border = BorderStroke(1.dp, Color.White.copy(if (glassActive) 0.18f else 0.08f)),
         shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding()
+            Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -734,6 +797,8 @@ private fun BottomControls(
     hasNext: Boolean, hasPrev: Boolean,
     seeking: Boolean, dragValue: Float, sleepLeft: Int,
     showVideoActions: Boolean,
+    isFullscreen: Boolean = false,
+    glassActive: Boolean = false,
     onSeekChange: (Float) -> Unit, onSeekCommit: () -> Unit,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
     onSpeed: (Float) -> Unit, onVolume: (Int) -> Unit,
@@ -746,9 +811,13 @@ private fun BottomControls(
     Column(
         Modifier.fillMaxWidth()
             .clickable(interactionSource = sink, indication = null) { }
-            .background(Brush.verticalGradient(listOf(Color.Transparent,
-                Color.Black.copy(0.82f), Color.Black.copy(0.95f))))
-            .navigationBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)
+            .background(Brush.verticalGradient(listOf(
+                Color.Transparent,
+                Color.Black.copy(if (glassActive) 0.24f else 0.80f),
+                Color.Black.copy(if (glassActive) 0.42f else 0.94f)
+            )))
+            .navigationBarsPadding().displayCutoutPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         if (sleepLeft > 0) {
             Text("${T.sleepTimer} ${sleepLeft / 60}:${"%02d".format(sleepLeft % 60)}",
@@ -814,7 +883,10 @@ private fun BottomControls(
             if (showVideoActions) MiniAction(Icons.Default.Flip, T.mirror) { onToggleMirror() }
             else MiniAction(Icons.Default.Info, T.more) { onPanel("more") }
             if (showVideoActions) {
-                MiniAction(Icons.Default.Fullscreen, T.fullscreen) { onFullscreen() }
+                MiniAction(
+                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    T.fullscreen
+                ) { onFullscreen() }
                 MiniAction(Icons.Default.PictureInPictureAlt, T.pip) { onPip() }
             }
         }
@@ -845,28 +917,32 @@ private fun MiniAction(icon: androidx.compose.ui.graphics.vector.ImageVector,
 private fun PlayerPanel(
     panel: String, item: MediaItem, queue: List<MediaItem>,
     engine: VlcEngine, settings: PlayerSettings, store: SettingsStore,
+    currentSpeed: Float = settings.defaultSpeed,
+    subRefresh: Int = 0,
+    glassActive: Boolean = false,
     onClose: () -> Unit, onImportSub: () -> Unit,
+    onSubDeleted: () -> Unit = {},
     onSelectItem: (MediaItem) -> Unit,
     onAspect: (AspectMode) -> Unit, onZoom: (Float) -> Unit,
     onSpeedGlobal: (Float) -> Unit, onToast: (String) -> Unit,
     onExportMp3: () -> Unit, onChangeCover: () -> Unit, onClearCover: () -> Unit,
     onToggleAudioOnly: () -> Unit, onToggleMirror: () -> Unit
 ) {
-    var spu by remember(panel) { mutableStateOf(engine.spuTracks()) }
+    var spu by remember(panel, subRefresh) { mutableStateOf(engine.spuTracks()) }
     var aud by remember(panel) { mutableStateOf(engine.audioTracks()) }
     val bandCount = remember { engine.eqBandCount().coerceAtMost(10) }
-    val subFiles = remember(panel) { store.importedSubtitles() }
-    LaunchedEffect(panel) {
+    val subFiles = remember(panel, subRefresh) { store.importedSubtitles() }
+    LaunchedEffect(panel, subRefresh) {
         delay(400); spu = engine.spuTracks(); aud = engine.audioTracks()
         delay(700); spu = engine.spuTracks()   // 外挂字幕挂载后再刷一次
     }
     Surface(
-        color = Color(0xFF0E0E18).copy(0.97f),
-        border = BorderStroke(1.dp, Color.White.copy(0.1f)),
+        color = Color(0xFF0E0E18).copy(if (glassActive) 0.36f else 0.95f),
+        border = BorderStroke(1.dp, Color.White.copy(if (glassActive) 0.20f else 0.10f)),
         shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
         modifier = Modifier.fillMaxHeight().width(312.dp)
     ) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(when (panel) {
                     "subs" -> T.subtitles; "aspect" -> str("画面比例", "Aspect ratio")
@@ -933,6 +1009,7 @@ private fun PlayerPanel(
                                 IconButton(onClick = {
                                     store.deleteSubtitle(path)
                                     if (engine.currentSubtitle() == path) engine.clearSubtitle()
+                                    onSubDeleted()
                                 }) { Icon(Icons.Default.Delete, null, tint = Muted,
                                     modifier = Modifier.size(16.dp)) }
                             }
@@ -1118,7 +1195,7 @@ private fun PlayerPanel(
                         }
                         item {
                             Button(onClick = {
-                                onSpeedGlobal(settings.defaultSpeed); onToast(T.saved)
+                                onSpeedGlobal(currentSpeed); onToast(T.saved)
                             }, modifier = Modifier.fillMaxWidth()) { Text(T.saveSpeed) }
                         }
                     }

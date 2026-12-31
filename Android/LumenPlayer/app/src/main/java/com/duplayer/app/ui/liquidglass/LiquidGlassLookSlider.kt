@@ -29,13 +29,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.duplayer.app.ui.str
 import kotlin.math.abs
 
 /** How close to the middle the thumb has to come before it is pulled onto it. */
@@ -47,7 +50,11 @@ fun LiquidGlassLookSlider(
     onCommit: (Float) -> Unit,
 ) {
     var draft by remember { mutableStateOf<Float?>(null) }
+    val latestCommit by rememberUpdatedState(onCommit)
     LaunchedEffect(stored) { draft = null }
+    DisposableEffect(Unit) {
+        onDispose { draft?.let { latestCommit(it) } }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Slider(
             value = draft ?: stored,
@@ -57,11 +64,15 @@ fun LiquidGlassLookSlider(
                 draft = snapped
                 LiquidGlassLook.tint = snapped
             },
-            onValueChangeFinished = { draft?.let(onCommit) },
+            onValueChangeFinished = {
+                val value = draft
+                draft = null
+                value?.let(latestCommit)
+            },
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("透明", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("着色", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(str("透明", "Clear"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(str("着色", "Tinted"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

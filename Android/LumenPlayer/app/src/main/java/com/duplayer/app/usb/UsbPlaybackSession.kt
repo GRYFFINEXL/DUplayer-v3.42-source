@@ -20,8 +20,9 @@ class UsbPlaybackSession(
     private val onOpening: (item: MediaItem, startMs: Long) -> Unit,
     private val onStarted: (report: OutputSessionReport, durationMs: Long, positionMs: Long) -> Unit,
     private val onProgress: (positionMs: Long, playing: Boolean) -> Unit,
-    private val onLost: (item: MediaItem?, positionMs: Long, reason: String) -> Unit,
-    private val onNotice: (String) -> Unit
+    private val onLost: (item: MediaItem?, positionMs: Long, reason: String, allowFallback: Boolean) -> Unit,
+    private val onNotice: (String) -> Unit,
+    private val onReportUpdated: ((OutputSessionReport) -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -37,6 +38,8 @@ class UsbPlaybackSession(
     private var startJob: Job? = null
     private var token = 0
     private var unsupportedNotifiedFor: String? = null
+    private var lastReportedBlocker: String? = "__unset__"
+    private var lastReportedBitPerfect: Boolean? = null
 
     private fun engine() = controllerProvider()?.engineOrNull()
 
@@ -54,6 +57,8 @@ class UsbPlaybackSession(
         ticker?.cancel()
         ticker = null
         active = false
+        lastReportedBlocker = "__unset__"
+        lastReportedBitPerfect = null
         this.item = item
         lastPosMs = startMs.coerceAtLeast(0L)
         durationMs = item.duration
@@ -62,17 +67,18 @@ class UsbPlaybackSession(
             val eng = ctl.awaitEngine(3500L)
             if (myToken != token) return@launch
             if (eng == null) {
-                fail(item, startMs, I18n.l("USB 独占服务启动失败", "USB exclusive service failed to start"))
+                fail(item, startMs, I18n.l("USB 独占服务启动失败", "USB exclusive service failed to start"), allowFallback = true)
                 return@launch
             }
             if (!eng.canHandleExclusiveNow()) {
                 val st = eng.uiState.value
+                val inCallOrIncompatible = !st.isAudioModeCompatible
                 val why = st.audioModeNote ?: st.lastError ?: when {
                     st.connectedDac == null -> I18n.l("未检测到外接 USB DAC", "No USB DAC connected")
                     st.needsUsbPermission -> I18n.l("尚未授予 USB DAC 权限，请在设置页点击请求 USB 权限", "USB DAC permission not granted")
                     else -> I18n.l("USB DAC 输出未就绪（系统未识别到 USB 音频输出设备）", "USB DAC output not ready")
                 }
-                fail(item, startMs, why)
+                fail(item, startMs, why, allowFallback = !inCallOrIncompatible)
                 return@launch
             }
             val opened = withContext(Dispatchers.IO) {
@@ -83,7 +89,7 @@ class UsbPlaybackSession(
                 return@launch
             }
             val source = opened.getOrElse { e ->
-                fail(item, startMs, e.message ?: I18n.l("打开音频源失败", "Failed to open audio source"))
+                fail(item, startMs, e.message ?: I18n.l("打开音频源失败", "Failed to open audio source"), allowFallback = true)
                 return@launch
             }
             val result = eng.playSource(source, startMs)
@@ -92,30 +98,46 @@ class UsbPlaybackSession(
                 active = true
                 durationMs = source.durationMs.takeIf { it > 0L } ?: item.duration
                 lastPosMs = eng.currentPositionMs()
+                lastReportedBlocker = report.bitPerfectBlocker
+                lastReportedBitPerfect = report.isStrictlyBitPerfect
                 onStarted(report, durationMs, lastPosMs)
                 startTicker(eng, myToken)
                 val enc = report.formattedRate()
-                val bp = if (report.isStrictlyBitPerfect) I18n.l("是", "yes") else I18n.l("否", "no")
+                val bpText = when {
+                    report.isStrictlyBitPerfect && report.bitPerfectBlocker == null -> I18n.l("已验证位完美", "verified bit-perfect")
+                    report.bitPerfectBlocker == "unverifiable" -> I18n.l("平台管理(不可验证)", "platform-managed (unverifiable)")
+                    report.routeTier == com.musicplayer.usbexclusive.model.RouteTier.USB_DIRECT -> I18n.l("总线审计中", "auditing bus")
+                    else -> I18n.l("非位完美", "not bit-perfect")
+                }
                 onNotice(I18n.l(
-                    "USB 独占已开启：${report.routeTier.displayName} · $enc · BIT_PERFECT=$bp",
-                    "USB exclusive active: ${report.routeTier.displayName} · $enc · BIT_PERFECT=$bp"
+                    "USB 独占已开启：${report.routeTier.displayName} · $enc · $bpText",
+                    "USB exclusive active: ${report.routeTier.displayName} · $enc · $bpText"
                 ))
             }.onFailure { e ->
-                if (myToken == token) fail(item, startMs, e.message ?: I18n.l("USB 独占打开失败", "USB exclusive open failed"))
+                if (myToken == token) {
+                    fail(item, startMs, e.message ?: I18n.l("USB 独占打开失败", "USB exclusive open failed"), allowFallback = true)
+                }
             }
         }
         return true
     }
 
-    private fun fail(item: MediaItem?, startMs: Long, reason: String) {
+    private fun fail(item: MediaItem?, startMs: Long, reason: String, allowFallback: Boolean) {
         active = false
         ticker?.cancel()
         ticker = null
-        onNotice(I18n.l(
-            "USB 独占不可用：$reason；已回退系统播放（非位完美）",
-            "USB exclusive unavailable: $reason; using system playback (not bit-perfect)"
-        ))
-        onLost(item, startMs.coerceAtLeast(0L), reason)
+        if (allowFallback) {
+            onNotice(I18n.l(
+                "USB 独占不可用：$reason；已回退系统播放（非位完美）",
+                "USB exclusive unavailable: $reason; using system playback (not bit-perfect)"
+            ))
+        } else {
+            onNotice(I18n.l(
+                "USB 独占已暂停：$reason（不会自动外放）",
+                "USB exclusive paused: $reason (speaker playback blocked)"
+            ))
+        }
+        onLost(item, startMs.coerceAtLeast(0L), reason, allowFallback)
     }
 
     private fun startTicker(eng: com.musicplayer.usbexclusive.engine.UsbExclusiveAudioEngine, myToken: Int) {
@@ -123,11 +145,23 @@ class UsbPlaybackSession(
         ticker = scope.launch {
             while (isActive && myToken == token) {
                 val st = eng.uiState.value
-                if (st.activeReport == null && !st.isPlaying) {
+                val rep = st.activeReport
+                if (rep != null &&
+                    (rep.bitPerfectBlocker != lastReportedBlocker || rep.isStrictlyBitPerfect != lastReportedBitPerfect)
+                ) {
+                    lastReportedBlocker = rep.bitPerfectBlocker
+                    lastReportedBitPerfect = rep.isStrictlyBitPerfect
+                    onReportUpdated?.invoke(rep)
+                }
+                if (rep == null && !st.isPlaying) {
                     if (active) {
                         active = false
-                        val why = st.lastError ?: I18n.l("USB 独占会话已结束（DAC 拔出或被系统抢占）", "USB exclusive session ended (DAC detached or preempted)")
-                        onLost(item, lastPosMs, why)
+                        // 播放中途 USB 会话中断（拔出 DAC / 来电 / 焦点丢失 / 音频模式切换）：
+                        // 绝不自动切回 LibVLC 用手机扬声器外放，只安全暂停并通知用户！
+                        val why = st.audioModeNote ?: st.lastError
+                            ?: I18n.l("USB 独占会话已暂停（DAC 拔出或被系统抢占）", "USB exclusive paused (DAC detached or preempted)")
+                        onNotice(why)
+                        onLost(item, lastPosMs, why, false)
                     }
                     break
                 }

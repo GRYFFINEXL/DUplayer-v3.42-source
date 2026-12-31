@@ -46,10 +46,15 @@ object MediaCarouselExtractor {
     // 1. Instagram（图文 / 轮播 / Reels 兜底）
     // =========================================================================
     fun extractInstagram(url: String): LumenExtractors.Result? {
-        val shortcode = Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""")
-            .find(url)?.groupValues?.getOrNull(1)
-            ?: Regex("""instagr\.am/p/([A-Za-z0-9_-]+)""").find(url)?.groupValues?.getOrNull(1)
-            ?: return null
+        var resolvedUrl = url
+        var shortcode = FallbackExtractors.instagramShortcode(resolvedUrl)
+        if (shortcode == null && resolvedUrl.contains("/share/", ignoreCase = true)) {
+            resolvedUrl = runCatching {
+                LumenExtractors.http(resolvedUrl, mapOf("User-Agent" to LumenExtractors.MOBILE_UA), method = "HEAD").finalUrl
+            }.getOrDefault(resolvedUrl)
+            shortcode = FallbackExtractors.instagramShortcode(resolvedUrl)
+        }
+        if (shortcode == null) return null
 
         val headers = mapOf(
             "User-Agent" to LumenExtractors.MOBILE_UA,
@@ -66,11 +71,11 @@ object MediaCarouselExtractor {
             "https://www.instagram.com/p/$shortcode/?__a=1&__d=dis",
             "https://www.instagram.com/p/$shortcode/"
         )
-        val wantsVideo = url.contains("/reel", true) || url.contains("/tv/", true)
+        val wantsVideo = resolvedUrl.contains("/reel", true) || resolvedUrl.contains("/tv/", true)
         for (ep in endpoints) {
             val r = runCatching { LumenExtractors.http(ep, headers, maxBytes = 2_500_000) }.getOrNull() ?: continue
             if (r.code !in 200..299 || r.body.isBlank()) continue
-            val parsed = parseInstagramPayload(r.body, url, headers) ?: continue
+            val parsed = parseInstagramPayload(r.body, resolvedUrl, headers) ?: continue
             // Reels/TV 链接只拿到封面图不算解析成功，继续尝试下一个入口/备用引擎
             if (wantsVideo && parsed.kind == "gallery" && parsed.gallery.all { it.type == "image" }) continue
             return parsed
@@ -240,6 +245,15 @@ object MediaCarouselExtractor {
 
         // 4) Embed HTML 兜底提取（EmbeddedMediaImage / og:image）
         val html = unescape(raw)
+        val htmlLow = html.lowercase()
+        val isLoginWall = htmlLow.contains("accounts/login") &&
+            !htmlLow.contains("embeddedmediaimage") &&
+            !htmlLow.contains("shortcode_media")
+        val videoPostMissingStream = htmlLow.contains("\"is_video\":true") ||
+            htmlLow.contains("\"media_type\":2") ||
+            originalUrl.contains("/reel", ignoreCase = true) ||
+            originalUrl.contains("/tv/", ignoreCase = true)
+        if (isLoginWall || videoPostMissingStream) return null
         val imgUrls = LinkedHashSet<String>()
         Regex("""class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(html).forEach { imgUrls.add(unescape(it.groupValues[1])) }
@@ -843,20 +857,30 @@ object MediaCarouselExtractor {
                 val rawMotion = pickXhsLiveMotion(item)
                 val still = rawImg ?: rawMotion ?: continue
                 if (!seen.add(still)) continue
-                val isLive = rawMotion != null && (rawImg == null || item.optBoolean("livePhoto", false) || item.has("stream"))
+                val motionOnly = rawImg == null && rawMotion != null
+                val isLive = !motionOnly && rawMotion != null && (item.optBoolean("livePhoto", false) || item.has("stream"))
+                val itemType = when {
+                    motionOnly -> "video"
+                    isLive -> "live_photo"
+                    else -> "image"
+                }
                 val w = item.optInt("width", 0).takeIf { it > 0 }
                 val h = item.optInt("height", 0).takeIf { it > 0 }
                 gallery.add(
                     LumenExtractors.GalleryItem(
                         url = still,
                         headers = headers,
-                        type = if (isLive) "live_photo" else "image",
-                        motionUrl = if (isLive) rawMotion else null,
-                        motionHeaders = if (isLive) headers else emptyMap(),
+                        type = itemType,
+                        motionUrl = if (motionOnly || isLive) rawMotion else null,
+                        motionHeaders = if (motionOnly || isLive) headers else emptyMap(),
                         width = w,
                         height = h,
-                        mime = imageMime(still),
-                        label = if (isLive) "实况 ${gallery.size + 1}" else "图片 ${gallery.size + 1}"
+                        mime = if (motionOnly) "video/mp4" else imageMime(still),
+                        label = when {
+                            motionOnly -> "视频 ${gallery.size + 1}"
+                            isLive -> "实况 ${gallery.size + 1}"
+                            else -> "图片 ${gallery.size + 1}"
+                        }
                     )
                 )
             }

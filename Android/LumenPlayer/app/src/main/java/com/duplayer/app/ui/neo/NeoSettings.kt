@@ -262,24 +262,20 @@ fun NeoSettingsScreen(
                             edit { it.copy(showFileSize = v) }
                         }
 
-                        // 控件材质（液态玻璃，仅经典界面使用）
-                        val gctx = LocalContext.current
-                        val gstore = remember(gctx) { com.duplayer.app.ui.glass.GlassStore(gctx) }
-                        val gscope = rememberCoroutineScope()
-                        val gcfg by gstore.config.collectAsState(
-                            initial = com.duplayer.app.ui.glass.GlassConfig())
+                        // 控件材质（液态玻璃，统一权威状态源）
+                        val gcfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
                         NeoToggle(str("iOS 27 液态玻璃", "iOS 27 Liquid Glass"),
-                            str("经典界面的浮层控件材质", "Overlay material of classic UI"),
+                            str("全应用统一的液态玻璃浮层材质", "Unified liquid glass overlay material"),
                             gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID) { v ->
-                            gscope.launch {
-                                gstore.setMode(if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
-                                               else com.duplayer.app.ui.glass.GlassMode.SYSTEM)
-                            }
+                            com.duplayer.app.ui.glass.GlassStateHolder.setMode(
+                                if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
+                                else com.duplayer.app.ui.glass.GlassMode.SYSTEM
+                            )
                         }
                         if (gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID) {
                             NeoSlider(str("通透度", "Translucency"),
                                 "${(gcfg.intensity * 100).toInt()}%", gcfg.intensity, 0f..1f) { v ->
-                                gscope.launch { gstore.setIntensity(v) }
+                                com.duplayer.app.ui.glass.GlassStateHolder.setIntensity(v)
                             }
                         }
                         // 经典皮肤（切回经典界面时生效）
@@ -576,7 +572,7 @@ fun NeoSettingsScreen(
                         }
                         NeoChoice(str("排序方式", "Sort by"),
                             SortMode.entries.mapIndexed { i, m -> i to m.localizedLabel }, s.sortMode) { v ->
-                            edit { it.copy(sortMode = v) }; onRescan()
+                            edit { it.copy(sortMode = v) }
                         }
                         NeoRow(T.scanNow, "$libraryCount ${T.fileUnit}",
                             onClick = { onRescan() })

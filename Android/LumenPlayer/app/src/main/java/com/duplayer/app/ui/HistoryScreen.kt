@@ -51,20 +51,27 @@ fun HistoryScreen(
     }
     LaunchedEffect(toast) { if (toast != null) { delay(1800); toast = null } }
 
-    val ink = Color(0xFF07080B)
-    val panel = Color(0xFF111318)
-    val line = Color(0xFF23262D)
+    val glassOn = com.duplayer.app.ui.glass.LocalGlassConfig.current.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID
+    val ink = if (glassOn) Color(0xFF060914) else Color(0xFF07080B)
+    val panel = if (glassOn) Color(0xFF141B2D).copy(alpha = 0.72f) else Color(0xFF111318)
+    val line = if (glassOn) Color.White.copy(alpha = 0.14f) else Color(0xFF23262D)
     val text = Color(0xFFF2F4F7)
     val dim = Color(0xFF8A8F9A)
     val accent = Color(0xFF5AE6FF)
     val done = Color(0xFF6BE58A)
 
-    Box(Modifier.fillMaxSize().background(ink)) {
+    Box(
+        Modifier.fillMaxSize().background(
+            if (glassOn) Brush.verticalGradient(listOf(Color(0xFF070E22), Color(0xFF060812), Color(0xFF0A0D1A)))
+            else Brush.verticalGradient(listOf(ink, ink))
+        )
+    ) {
         Column(Modifier.fillMaxSize()) {
             // 顶栏
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .background(if (glassOn) Color.White.copy(0.05f) else Color.Transparent)
                     .statusBarsPadding()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -73,7 +80,8 @@ fun HistoryScreen(
                     Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(0.06f))
+                        .background(Color.White.copy(if (glassOn) 0.10f else 0.06f))
+                        .then(if (glassOn) Modifier.border(1.dp, Color.White.copy(0.20f), RoundedCornerShape(50)) else Modifier)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -117,8 +125,8 @@ fun HistoryScreen(
                 }
             } else {
                 LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+                    Modifier.fillMaxSize().navigationBarsPadding(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(entries.size) { idx ->
@@ -149,7 +157,8 @@ fun HistoryScreen(
                     Modifier
                         .padding(32.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(panel)
+                        .background(if (glassOn) Color(0xE8161E34) else panel)
+                        .border(1.dp, line, RoundedCornerShape(20.dp))
                         .clickable(enabled = false) {}
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -179,6 +188,7 @@ fun HistoryScreen(
                                 .background(Color(0xFFFF6B5A))
                                 .clickable {
                                     PlayHistory.clear()
+                                    store.clearAllPositions()
                                     entries = emptyList()
                                     confirmClear = false
                                     toast = I18n.l("历史已清空")

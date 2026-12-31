@@ -64,6 +64,8 @@ fun LiquidToggle(
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val dragWidth = with(density) { 20f.dp.toPx() }
     val animationScope = rememberCoroutineScope()
+    val currentSelected by androidx.compose.runtime.rememberUpdatedState(selected)
+    val currentOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
     var didDrag by remember { mutableStateOf(false) }
     var fraction by remember { mutableFloatStateOf(if (selected()) 1f else 0f) }
     val dampedDragAnimation = remember(animationScope) {
@@ -74,15 +76,17 @@ fun LiquidToggle(
             visibilityThreshold = 0.001f,
             initialScale = 1f,
             pressedScale = 1.5f,
-            onDragStarted = {},
+            onDragStarted = { didDrag = false },
             onDragStopped = {
                 if (didDrag) {
-                    fraction = if (targetValue >= 0.5f) 1f else 0f
-                    onSelect(fraction == 1f)
+                    val next = targetValue >= 0.5f
+                    fraction = if (next) 1f else 0f
                     didDrag = false
+                    currentOnSelect(next)
                 } else {
-                    fraction = if (selected()) 0f else 1f
-                    onSelect(fraction == 1f)
+                    val next = !currentSelected()
+                    fraction = if (next) 1f else 0f
+                    currentOnSelect(next)
                 }
             },
             onDrag = { _, dragAmount ->
@@ -98,12 +102,12 @@ fun LiquidToggle(
     }
     LaunchedEffect(dampedDragAnimation) {
         snapshotFlow { fraction }
-            .collectLatest { fraction ->
-                dampedDragAnimation.updateValue(fraction)
+            .collectLatest { f ->
+                dampedDragAnimation.updateValue(f)
             }
     }
-    LaunchedEffect(selected) {
-        snapshotFlow { selected() }
+    LaunchedEffect(dampedDragAnimation) {
+        snapshotFlow { currentSelected() }
             .collectLatest { isSelected ->
                 val target = if (isSelected) 1f else 0f
                 if (target != fraction) {
@@ -124,8 +128,8 @@ fun LiquidToggle(
                 .layerBackdrop(trackBackdrop)
                 .clip(RoundedCornerShape(percent = 50))
                 .drawBehind {
-                    val fraction = dampedDragAnimation.value
-                    drawRect(lerp(trackColor, accentColor, fraction))
+                    val f = dampedDragAnimation.value
+                    drawRect(lerp(trackColor, accentColor, f))
                 }
                 .size(64f.dp, 28f.dp)
         )
@@ -133,11 +137,11 @@ fun LiquidToggle(
         Box(
             Modifier
                 .graphicsLayer {
-                    val fraction = dampedDragAnimation.value
+                    val f = dampedDragAnimation.value
                     val padding = 2f.dp.toPx()
                     translationX =
-                        if (isLtr) lerp(padding, padding + dragWidth, fraction)
-                        else lerp(-padding, -(padding + dragWidth), fraction)
+                        if (isLtr) lerp(padding, padding + dragWidth, f)
+                        else lerp(-padding, -(padding + dragWidth), f)
                 }
                 .semantics {
                     role = Role.Switch
@@ -158,12 +162,15 @@ fun LiquidToggle(
                     shape = { RoundedCornerShape(percent = 50) },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
-                        blur(8f.dp.toPx() * (1f - progress))
-                        lens(
-                            5f.dp.toPx() * progress,
-                            10f.dp.toPx() * progress,
-                            chromaticAberration = true
-                        )
+                        val blurPx = 8f.dp.toPx() * (1f - progress)
+                        if (blurPx > 0.5f) blur(blurPx)
+                        if (progress > 0.01f && size.minDimension > 4f) {
+                            lens(
+                                (5f.dp.toPx() * progress).coerceAtLeast(0.5f),
+                                (10f.dp.toPx() * progress).coerceAtLeast(1f),
+                                chromaticAberration = true
+                            )
+                        }
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress

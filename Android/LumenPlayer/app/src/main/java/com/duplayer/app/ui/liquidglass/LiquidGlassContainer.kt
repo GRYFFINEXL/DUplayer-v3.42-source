@@ -392,11 +392,14 @@ fun Modifier.drawInteractiveGlass(
                 // top and bottom refraction never meet at the medial axis — that meeting point on
                 // a wide pill is what produced the dark horizontal seam. depthEffect is off to
                 // match the crisp Kyant demo look and avoid the radial discontinuity at the centre.
-                lens(
-                    lensHeight?.toPx() ?: (size.minDimension / 4f + 2f.dp.toPx() * press),
-                    lensAmount?.toPx() ?: (size.minDimension / 2f),
-                    false,
-                )
+                val minDim = size.minDimension
+                if (minDim > 4f) {
+                    val h = (lensHeight?.toPx() ?: (minDim / 4f + 2f.dp.toPx() * press)).coerceAtMost(minDim / 2.05f)
+                    val amt = (lensAmount?.toPx() ?: (minDim / 2f)).coerceAtLeast(1f)
+                    if (h > 0.5f) {
+                        lens(h, amt, false)
+                    }
+                }
             },
             onDrawBackdrop = { drawBackdrop ->
                 drawBackdrop()

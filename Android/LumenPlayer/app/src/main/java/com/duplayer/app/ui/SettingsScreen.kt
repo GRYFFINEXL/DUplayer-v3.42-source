@@ -97,18 +97,24 @@ fun SettingsScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
+        val gcfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+        val gtier = com.duplayer.app.ui.glass.LocalGlassTier.current
+        val glassActive = gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID &&
+            com.duplayer.app.ui.glass.GlassCapabilities.canRefract(gtier)
         val wallpaper = rememberLayerBackdrop()
         val body = rememberLayerBackdrop()
-        Box(Modifier.matchParentSize().layerBackdrop(wallpaper)) {
+        Box(Modifier.matchParentSize().then(if (glassActive) Modifier.layerBackdrop(wallpaper) else Modifier)) {
             AuroraBackground(intensity = s.glowIntensity)
             CustomSkinBackdrop(LocalSkinImage.current)
         }
-        CompositionLocalProvider(LocalClassicBackdrop provides wallpaper) {
+        CompositionLocalProvider(LocalClassicBackdrop provides if (glassActive) wallpaper else null) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                val bar = classicGlass(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp),
-                    rememberCombinedBackdrop(wallpaper, body))
+                val bar = if (glassActive) classicGlass(
+                    RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp),
+                    rememberCombinedBackdrop(wallpaper, body)
+                ) else null
                 Surface(color = Color.Black.copy(if (bar != null) 0.08f else 0.72f),
                     modifier = bar ?: Modifier) {
                     Row(
@@ -139,7 +145,7 @@ fun SettingsScreen(
         ) { pad ->
             LazyColumn(
                 Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())
-                    .layerBackdrop(body),
+                    .then(if (glassActive) Modifier.layerBackdrop(body) else Modifier),
                 contentPadding = PaddingValues(16.dp, 12.dp + pad.calculateTopPadding(), 16.dp, 40.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -217,34 +223,41 @@ fun SettingsScreen(
                         Spacer(Modifier.height(14.dp))
                         Text("${T.skin} (${SKINS.size})", fontSize = 11.sp, color = Cyan,
                             modifier = Modifier.padding(bottom = 8.dp))
-                        // ===== 控件材质：iOS 27 液态玻璃（默认 OFF，零漂移） =====
-                        val gctx = LocalContext.current
-                        val gstore = remember(gctx) { com.duplayer.app.ui.glass.GlassStore(gctx) }
-                        val gscope = rememberCoroutineScope()
-                        val gcfg by gstore.config.collectAsState(
-                            initial = com.duplayer.app.ui.glass.GlassConfig())
+                        // ===== 控件材质：iOS 27 液态玻璃（统一权威状态源） =====
+                        val gcfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+                        val gtier = com.duplayer.app.ui.glass.LocalGlassTier.current
                         Text(str("控件材质", "Control material"), fontSize = 11.sp, color = Cyan,
                             modifier = Modifier.padding(bottom = 6.dp))
+                        val glassSub = if (gtier == com.duplayer.app.ui.glass.GlassTier.TINT)
+                            str("当前省电或低内存模式已自动降级，恢复后立即生效", "Auto-degraded in power-save/low-memory; restores automatically")
+                        else str("开启后为顶栏、导航、卡片与音频舞台启用实时液态玻璃",
+                            "Real-time liquid glass on bars, navigation, cards and audio stage")
                         SwitchRow(str("iOS 27 液态玻璃", "iOS 27 Liquid Glass"),
-                            str("默认关闭；开启后仅浮层控件切换材质",
-                                "Off by default; only overlay controls"),
+                            glassSub,
                             gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID) { v ->
-                            gscope.launch {
-                                gstore.setMode(if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
-                                               else com.duplayer.app.ui.glass.GlassMode.SYSTEM)
-                            }
+                            com.duplayer.app.ui.glass.GlassStateHolder.setMode(
+                                if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
+                                else com.duplayer.app.ui.glass.GlassMode.SYSTEM
+                            )
                             notice = str("材质切换已生效", "Material applied")
                         }
                         if (gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID) {
-                            SliderRow(str("通透度", "Translucency"),
+                            Text(str("液态玻璃外观", "Liquid Glass Appearance"),
+                                fontSize = 11.sp, color = Color.White,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+                            com.duplayer.app.ui.liquidglass.LiquidGlassLookSlider(
+                                stored = gcfg.tint,
+                                onCommit = { v -> com.duplayer.app.ui.glass.GlassStateHolder.setTint(v) }
+                            )
+                            SliderRow(str("高光与通透度", "Highlight & translucency"),
                                 "${(gcfg.intensity * 100).toInt()}%", gcfg.intensity, 0f..1f) { v ->
-                                gscope.launch { gstore.setIntensity(v) }
+                                com.duplayer.app.ui.glass.GlassStateHolder.setIntensity(v)
                             }
                             Surface(shape = RoundedCornerShape(12.dp),
                                 color = Color.White.copy(0.06f),
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                Text(str("预览：底部控制条 / 字幕条 / 倍速胶囊 / 顶栏与弹窗",
-                                    "Preview: control bar / subtitle / speed capsule / top bar & sheets"),
+                                Text(str("预览：顶栏 / 分类胶囊 / 迷你播放条 / 音频舞台与面板",
+                                    "Preview: top bar / category capsules / mini player / audio stage & sheets"),
                                     Modifier.padding(12.dp), fontSize = 10.sp, color = Muted)
                             }
                         }
@@ -611,7 +624,7 @@ fun SettingsScreen(
                             s.hideSystemSounds) { v -> edit { it.copy(hideSystemSounds = v) }; onRescan() }
                         ChoiceRow(str("排序方式", "Sort by"),
                             SortMode.entries.mapIndexed { i, m -> i to m.localizedLabel }, s.sortMode) { v ->
-                            edit { it.copy(sortMode = v) }; onRescan()
+                            edit { it.copy(sortMode = v) }
                         }
                         ClickRow(T.scanNow, "$libraryCount ${T.fileUnit}") { onRescan() }
                     }

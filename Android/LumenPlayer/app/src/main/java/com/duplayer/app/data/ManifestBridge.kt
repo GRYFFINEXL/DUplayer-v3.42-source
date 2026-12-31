@@ -83,27 +83,34 @@ object ManifestBridge {
             val id = "du-probe-${UUID.randomUUID()}"
             val raw: String
             val errText: String
+            val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+            val killer = YtDlpEngine.scheduleKill(id, timeoutMs.coerceAtLeast(3_000L)) {
+                timedOut.set(true)
+            }
             try {
                 val req = YoutubeDLRequest(url).apply {
                     addOption("--dump-single-json")
                     addOption("--skip-download")
-                    addOption("--no-warnings")
                     addOption("--no-playlist")
                     addOption("--socket-timeout", "8")
                     addOption("--retries", "1")
                     addOption("--extractor-retries", "1")
-                    if (!proxyArg.isNullOrBlank()) addOption("--proxy", proxyArg)
+                    // Direct/TUN explicitly passes empty --proxy "" so stale env proxies never leak in
+                    addOption("--proxy", proxyArg ?: "")
                 }
-                val r = YoutubeDL.getInstance().execute(req, id)
+                val r = YtDlpEngine.withReadLock { YoutubeDL.getInstance().execute(req, id) }
                 raw = r.out.trim()
                 errText = r.err.trim()
             } catch (t: Throwable) {
-                val msg = t.message ?: t.javaClass.simpleName
+                val msg = if (timedOut.get()) "yt-dlp probe timed out after ${timeoutMs}ms"
+                else (t.message ?: t.javaClass.simpleName)
                 val ms = System.currentTimeMillis() - t0
                 return YtDlpProbeResult(false, classifyProbeStages(msg, false, ms), msg, ms, 0)
+            } finally {
+                killer.cancel(false)
             }
             val json = extractProbeJson(raw)
-            val valid = json != null && (json.has("formats") || json.has("entries") || json.has("url"))
+            val valid = !timedOut.get() && json != null && (json.has("formats") || json.has("entries") || json.has("url"))
             val ms = System.currentTimeMillis() - t0
             val combined = listOf(errText, if (valid) "" else raw.take(500)).filter { it.isNotBlank() }.joinToString("\n")
             val stages = classifyProbeStages(combined, valid, ms)
@@ -208,6 +215,7 @@ object ManifestBridge {
                     container = c.container ?: inferContainer(c.mime, c.kind), mime = c.mime,
                     requiresSeparateAudio = c.audioUrl != null,
                     audioUrl = c.audioUrl, audioHeaders = c.audioHeaders,
+                    audioMime = c.audioMime,
                     sizeBytes = c.size, formatId = c.formatId,
                     backups = c.backups, isHls = c.kind == "hls",
                     compatibility = compat,
@@ -243,6 +251,16 @@ object ManifestBridge {
         else -> "mp4"
     }
 
+    private fun inferAudioMime(acodec: String?): String {
+        val a = acodec.orEmpty().lowercase()
+        return when {
+            a.contains("opus") || a.contains("vorbis") || a.contains("webm") -> "audio/webm"
+            a.contains("mp3") -> "audio/mpeg"
+            a.contains("flac") -> "audio/flac"
+            else -> "audio/mp4"
+        }
+    }
+
     /** 统一清单 → 旧 Result（渐进兼容 LumenServer / UI 的既有字段）。 */
     fun applyManifest(r: LumenExtractors.Result, m: MediaManifest): LumenExtractors.Result {
         val candidates = m.videoCandidates.map { c ->
@@ -254,7 +272,7 @@ object ManifestBridge {
                 mime = c.mime, bitrate = c.bitrateKbps, backups = c.backups,
                 audioUrl = if (c.requiresSeparateAudio) c.audioUrl else null,
                 audioHeaders = c.audioHeaders,
-                audioMime = if (c.requiresSeparateAudio) "audio/mp4" else null,
+                audioMime = if (c.requiresSeparateAudio) (c.audioMime ?: inferAudioMime(c.acodec)) else null,
                 vcodec = c.vcodec, acodec = c.acodec,
                 container = c.container, fps = c.fps, formatId = c.formatId,
                 compatibility = c.compatibility.name
@@ -272,6 +290,10 @@ object ManifestBridge {
                 motionUrl = g.motionUrl, motionHeaders = g.motionHeaders,
                 width = g.width, height = g.height, mime = g.mime, label = g.description
             )
+        }
+        // Preserve official embed fallback (e.g., Douyin embed) when no direct video/gallery candidates exist
+        if (candidates.isEmpty() && gallery.isEmpty() && r.kind == "embed" && !r.embedUrl.isNullOrBlank()) {
+            return r
         }
         val first = m.videoCandidates.firstOrNull()
         val kind = when {
@@ -333,14 +355,12 @@ fun YouTubeClients.currentClients(ctx: Context): Set<String> = try {
         val i = s.indexOf("INNERTUBE_CLIENTS =")
         if (i < 0) emptySet()
         else Regex("""^\s{4}'([a-z0-9_]+)':""", RegexOption.MULTILINE)
-            .findAll(s.substring(i, min(i + 20000, s.length)))
+            .findAll(s.substring(i, min(i + 80000, s.length)))
             .map { it.groupValues[1] }.toSet()
     }
 } catch (_: Throwable) { emptySet() }
 
 /** 探测超时守护：与生产解析使用同一个 YoutubeDL 进程销毁接口。 */
 fun YoutubeDL.destroyOnTimeout(processId: String, afterMs: Long) {
-    java.util.concurrent.Executors.newSingleThreadScheduledExecutor().schedule({
-        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-    }, afterMs, TimeUnit.MILLISECONDS)
+    YtDlpEngine.scheduleKill(processId, afterMs)
 }

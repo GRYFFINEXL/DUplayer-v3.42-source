@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,10 +102,17 @@ fun MiniPlayerBar(
     val fraction = if (len > 0L) (pos.toFloat() / len.toFloat()).coerceIn(0f, 1f) else 0f
 
     val glass = com.duplayer.app.ui.glass.classicGlass(shape)
+    val bottomClearance = if (style == 3) 80.dp else 8.dp
     Column(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = if (style == 1) 8.dp else 12.dp, vertical = 8.dp)
+            .navigationBarsPadding()
+            .padding(
+                start = if (style == 1) 8.dp else 12.dp,
+                end = if (style == 1) 8.dp else 12.dp,
+                top = 8.dp,
+                bottom = bottomClearance
+            )
             .then(glass ?: Modifier.clip(shape).background(
                 when (style) {
                     2 -> Brush.horizontalGradient(listOf(Color(0xE01A1740), Color(0xE00B2A38)))

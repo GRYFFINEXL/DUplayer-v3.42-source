@@ -25,7 +25,8 @@ class AudioTrackHiResBackend(
     private val targetDevice: AudioDeviceInfo?,
     private val overrideTier: RouteTier = RouteTier.AUDIOTRACK_HIRES,
     private val bitPerfectConfirmed: Boolean = false,
-    private val downgradeReason: String? = null
+    private val downgradeReason: String? = null,
+    private val forcedEncoding: Int? = null
 ) : ExclusiveAudioBackend {
 
     override val tier: RouteTier get() = overrideTier
@@ -52,7 +53,7 @@ class AudioTrackHiResBackend(
 
         val channelMask = toChannelOutMask(spec.channelCount)
         val targetRate = if (spec.isDsd) spec.dopCarrierSampleRate() else spec.sampleRate
-        val encoding = chooseBestEncoding(spec)
+        val encoding = forcedEncoding ?: chooseBestEncoding(spec)
 
         // 先校验最小缓冲区大小
         val minBuf = AudioTrack.getMinBufferSize(targetRate, channelMask, encoding)
@@ -122,6 +123,14 @@ class AudioTrackHiResBackend(
         val actualEnc = builtTrack.audioFormat
         val actualBitDepth = encodingBitDepth(actualEnc)
         val routedDevice = builtTrack.routedDevice
+        val deviceMatched = (routedDevice == null || targetDevice == null || routedDevice.id == targetDevice.id)
+        if (spec.isDsd && (!deviceMatched || actualEnc != encoding)) {
+            builtTrack.release()
+            throw ExclusiveAudioException(
+                ExclusiveErrorCode.UNSUPPORTED_DSD_MODE,
+                "AudioTrack 实际路由或编码与官方 BIT_PERFECT 不一致（routed=${routedDevice?.productName}, enc=${encodingName(actualEnc)}），拒绝发送 DoP 以防爆噪"
+            )
+        }
         val deviceName = routedDevice?.productName?.toString()
             ?: targetDevice?.productName?.toString()
             ?: "Unknown Audio Output"
@@ -131,12 +140,12 @@ class AudioTrackHiResBackend(
         if (!rateMatched) {
             warnings += "请求采样率 ${targetRate}Hz，实际返回 ${actualRate}Hz（机型 HAL 可能锁频重采样）"
         }
-        val depthMatched = (spec.isDsd && actualBitDepth >= 24) || (actualBitDepth == spec.bitDepth)
+        val depthMatched = (spec.isDsd && actualBitDepth >= 24) || (actualBitDepth >= spec.bitDepth)
         if (!depthMatched) {
             warnings += "请求位深 ${spec.bitDepth}bit，实际返回 ${actualBitDepth}bit"
         }
-        if (routedDevice != null && targetDevice != null && routedDevice.id != targetDevice.id) {
-            warnings += "当前路由设备(${routedDevice.productName})与目标 USB DAC(${targetDevice.productName})不一致"
+        if (!deviceMatched) {
+            warnings += "当前路由设备(${routedDevice?.productName})与目标 USB DAC(${targetDevice?.productName})不一致"
         }
         if (!bitPerfectConfirmed) {
             warnings += "AudioFlinger 仍在链路中，属应用内近似位完美、非全局硬件独占"
@@ -145,17 +154,18 @@ class AudioTrackHiResBackend(
             warnings += "非官方 BIT_PERFECT 通道下严禁盲发 DoP（避免混音破坏 0x05/0xFA 标记导致爆噪）"
         }
 
+        val effectiveBitPerfect = bitPerfectConfirmed && rateMatched && depthMatched && deviceMatched && actualEnc == encoding
         val report = OutputSessionReport(
             routeTier = overrideTier,
             requestedSpec = spec,
             actualSampleRate = actualRate,
             actualBitDepth = actualBitDepth,
             actualEncodingName = encodingName(actualEnc),
-            dsdMode = if (spec.isDsd && bitPerfectConfirmed) DsdMode.DOP else DsdMode.NONE,
+            dsdMode = if (spec.isDsd && effectiveBitPerfect) DsdMode.DOP else DsdMode.NONE,
             isSampleRateMatched = rateMatched,
             isBitDepthMatched = depthMatched,
-            isBitPerfect = bitPerfectConfirmed && rateMatched && depthMatched,
-            bypassedMixer = bitPerfectConfirmed,
+            isBitPerfect = effectiveBitPerfect,
+            bypassedMixer = bitPerfectConfirmed && deviceMatched,
             isExclusiveHardwareClaim = false,
             volumeMode = VolumeMode.SYSTEM_DEVICE_VOLUME,
             deviceName = deviceName,

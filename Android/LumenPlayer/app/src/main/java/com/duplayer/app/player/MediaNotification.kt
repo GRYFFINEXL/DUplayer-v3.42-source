@@ -39,16 +39,17 @@ object MediaNotification {
 
     fun ensure(ctx: Context) {
         if (session != null) return
-        session = MediaSessionCompat(ctx, "DuPlayer").apply {
+        val appCtx = ctx.applicationContext
+        session = MediaSessionCompat(appCtx, "DuPlayer").apply {
             isActive = true
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() { send(ctx, ACTION_PLAY) }
-                override fun onPause() { send(ctx, ACTION_PLAY) }
-                override fun onSkipToPrevious() { send(ctx, ACTION_PREV) }
-                override fun onSkipToNext() { send(ctx, ACTION_NEXT) }
+                override fun onPlay() { send(appCtx, ACTION_PLAY) }
+                override fun onPause() { send(appCtx, ACTION_PLAY) }
+                override fun onSkipToPrevious() { send(appCtx, ACTION_PREV) }
+                override fun onSkipToNext() { send(appCtx, ACTION_NEXT) }
             })
         }
-        createChannel(ctx)
+        createChannel(appCtx)
     }
 
     private fun createChannel(ctx: Context) {

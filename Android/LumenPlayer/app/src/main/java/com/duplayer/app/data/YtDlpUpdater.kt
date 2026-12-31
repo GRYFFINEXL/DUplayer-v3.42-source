@@ -367,14 +367,16 @@ object YtDlpUpdater {
         return false
     }
 
-    /** 从 PyPI 重建 zipapp；EJS 求解器取该 yt-dlp 版本锁定的版本，不沿用旧包里的。 */
+    /** 从 PyPI 重建 zipapp；EJS 求解器优先取该 yt-dlp 版本锁定的版本，拿不到时回退 PyPI 最新版。 */
     private fun buildFromPypi(ctx: Context, version: String, out: File, cacheDir: File): Boolean {
         val meta = pypiMeta(ctx, String.format(PYPI_VERSION, version)) ?: return false
-        val requires = meta.optJSONObject("info")?.optJSONArray("requires_dist") ?: return false
-        val ejsVersion = YtDlpPackaging.requiredEjs(
-            (0 until requires.length()).map { requires.optString(it) }
-        ) ?: return false
-        val ejsMeta = pypiMeta(ctx, String.format(PYPI_EJS_VERSION, ejsVersion)) ?: return false
+        val requires = meta.optJSONObject("info")?.optJSONArray("requires_dist")
+        val ejsVersion = if (requires != null) {
+            YtDlpPackaging.requiredEjs((0 until requires.length()).map { requires.optString(it) })
+        } else null
+        val ejsMeta = (ejsVersion?.let { pypiMeta(ctx, String.format(PYPI_EJS_VERSION, it)) })
+            ?: pypiMeta(ctx, "https://pypi.org/pypi/yt-dlp-ejs/json")
+            ?: return false
         val stamp = System.currentTimeMillis()
         val wheel = File(cacheDir, "ytdlp-wheel-$stamp.whl")
         val ejsWheel = File(cacheDir, "ytdlp-ejs-$stamp.whl")

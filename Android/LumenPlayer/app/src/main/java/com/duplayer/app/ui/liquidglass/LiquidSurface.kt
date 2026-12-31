@@ -28,12 +28,23 @@ fun Modifier.liquidSurface(
     shape = { shape },
     effects = {
         vibrancy()
-        blur(blurRadius.toPx() * LiquidGlassLook.blurFactor)
-        val h = minOf(lensHeight.toPx(), size.minDimension / 2f)
-        lens(h, h * 1.8f, depthEffect = true, chromaticAberration = true)
+        val r = (blurRadius.toPx() * LiquidGlassLook.blurFactor).coerceAtLeast(0.5f)
+        blur(r)
+        val minDim = size.minDimension
+        if (minDim > 4f) {
+            val h = minOf(lensHeight.toPx(), minDim / 2.2f)
+            if (h > 1f) {
+                lens(h, (h * 1.8f).coerceAtMost(minDim), depthEffect = true, chromaticAberration = true)
+            }
+        }
     },
     onDrawSurface = {
-        drawRect(Color.Black.copy(alpha = veil))
+        val clear = veil * (1f - 0.65f * LiquidGlassLook.clearing)
+        val frost = LiquidGlassLook.frosting
+        drawRect(Color.Black.copy(alpha = (clear * (1f - 0.45f * frost)).coerceIn(0.02f, 0.45f)))
+        if (frost > 0f) {
+            drawRect(Color(0xFF666666).copy(alpha = 0.22f * frost))
+        }
         drawRect(tint.copy(alpha = tintAlpha))
     }
 )

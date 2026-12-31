@@ -21,11 +21,15 @@ object ManifestJson {
         bgmUrl: String? = null,
         parseMs: Int = 0,
         cacheHit: Boolean = false,
-        expiresIn: Int = 1800
+        expiresIn: Int = 1800,
+        backupUrls: List<List<String>> = emptyList(),
+        sourceLabel: String? = null
     ): JSONObject {
         val variants = JSONArray()
         m.videoCandidates.forEachIndexed { i, c ->
             val a = audioUrls.getOrNull(i)
+            val proxiedBackups = backupUrls.getOrNull(i).orEmpty()
+                .filter { it.startsWith("/api/stream/") }
             variants.put(JSONObject()
                 .put("id", "v${i + 1}")
                 .put("label", "${c.tierLabel} · ${c.describe()}")
@@ -48,7 +52,8 @@ object ManifestJson {
                 .put("extractors", JSONArray().apply { c.sourceExtractors.forEach { put(it) } })
                 .put("url", videoUrls.getOrNull(i) ?: JSONObject.NULL)
                 .put("audio_url", a ?: JSONObject.NULL)
-                .put("backups", JSONArray().apply { c.backups.forEach { put(it) } })
+                .put("audio_mime", c.audioMime ?: JSONObject.NULL)
+                .put("backups", JSONArray().apply { proxiedBackups.forEach { put(it) } })
                 .put("probe", c.probe?.let {
                     JSONObject().put("status", it.status).put("header_kind", it.headerKind.name)
                         .put("content_type", it.contentType ?: JSONObject.NULL)
@@ -100,7 +105,7 @@ object ManifestJson {
                 else -> "native"
             })
             .put("source", m.sourceExtractor)
-            .put("source_label", m.sourceExtractor)
+            .put("source_label", sourceLabel?.takeIf { it.isNotBlank() } ?: m.sourceExtractor)
             .put("title", m.title)
             .put("author", m.author)
             .put("cover", coverUrl ?: JSONObject.NULL)

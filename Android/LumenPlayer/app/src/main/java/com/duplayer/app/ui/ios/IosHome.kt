@@ -117,6 +117,8 @@ fun IosHomeScreen(
     val scanPhase by vm.scanPhase.collectAsState()
     val settings by vm.store.state.collectAsState()
     val filteredEmpty by vm.isFilteredEmpty.collectAsState()
+    val searchOpen by vm.searchOpen.collectAsState()
+    val layout = LibraryLayout.from(settings.layoutMode)
     var immersive by remember { mutableStateOf(IosHomeUiState.immersive) }
     LaunchedEffect(immersive) { IosHomeUiState.immersive = immersive }
 
@@ -125,18 +127,52 @@ fun IosHomeScreen(
     var exportResult by remember { mutableStateOf<String?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var layoutMenu by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
-    // v3.41：滚动时底部栏收成圆形、回到顶部展开（参考 LiquidGlassAppBottomNavigationBar.android.kt）
-    val dockExpanded by remember {
-        derivedStateOf {
-            when (LibraryLayout.from(settings.layoutMode)) {
-                LibraryLayout.SHELF -> IosHomeUiState.rowState.firstVisibleItemIndex == 0 &&
-                    IosHomeUiState.rowState.firstVisibleItemScrollOffset < 24
-                LibraryLayout.LIST -> IosHomeUiState.listState.firstVisibleItemIndex == 0 &&
-                    IosHomeUiState.listState.firstVisibleItemScrollOffset < 24
-                else -> IosHomeUiState.gridState.firstVisibleItemIndex == 0 &&
-                    IosHomeUiState.gridState.firstVisibleItemScrollOffset < 24
+
+    // v3.43：基于实际滚动方向的平滑收起/展开（向下收起、向上任意位置立刻恢复；不再硬编码 index == 0）
+    val collapsedState = rememberScrollCollapsed(
+        indexProvider = {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemIndex
+                LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemIndex
+                LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemIndex
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemIndex
             }
+        },
+        offsetProvider = {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemScrollOffset
+                LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemScrollOffset
+                LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemScrollOffset
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemScrollOffset
+            }
+        },
+        resetKey = Triple(layout, tab, folder)
+    )
+    var navCollapsed by collapsedState
+    val dockExpanded = !navCollapsed || searchOpen
+    val topCapsuleCompact = navCollapsed && !searchOpen && query.isBlank()
+
+    fun captureHomeAnchor() {
+        val (idx, off) = when (layout) {
+            LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemIndex to vm.scrollStates.grid.firstVisibleItemScrollOffset
+            LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemIndex to vm.scrollStates.large.firstVisibleItemScrollOffset
+            LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemIndex to vm.scrollStates.list.firstVisibleItemScrollOffset
+            LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemIndex to vm.scrollStates.shelf.firstVisibleItemScrollOffset
+        }
+        val firstKey = items.getOrNull(idx)?.let(::mediaStableKey).orEmpty()
+        vm.saveScrollSnapshot(layout.ordinal, idx, off, firstKey)
+    }
+
+    LaunchedEffect(layout, tab, folder, settings.sortMode, query) {
+        snapshotFlow {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.isScrollInProgress
+                LibraryLayout.LARGE -> vm.scrollStates.large.isScrollInProgress
+                LibraryLayout.LIST -> vm.scrollStates.list.isScrollInProgress
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.isScrollInProgress
+            }
+        }.collect { scrolling ->
+            if (!scrolling) captureHomeAnchor()
         }
     }
 
@@ -150,18 +186,11 @@ fun IosHomeScreen(
     }
     val askPermission = { requestPerm.launch(perms) }
 
-    // v3.23：只在进程首次进入时套用默认分类；之后往返其它页面保留用户选中的分类。
-    // ensureMedia() 保证「点了其它功能再回来」时媒体库不会凭空变空。
+    // v3.43：分类/目录已由 PlayerViewModel 从持久化快照恢复，往返其它页面不再覆盖用户选择
     LaunchedEffect(Unit) {
-        if (!IosHomeUiState.tabInitialized) {
-            vm.setTab(settings.defaultTab)
-            IosHomeUiState.tabInitialized = true
-        }
+        IosHomeUiState.tabInitialized = true
         vm.ensureMedia()
     }
-    // v3.24：连续点「视频 / 音频」板块、切换目录、返回首页时都兜底一次媒体库，
-    // 避免 SAF / 权限回调期间的瞬时空扫描把首页留成「未找到媒体文件」。
-    // v3.21：授权状态翻转也要兜底一次，杜绝 iOS UI 下「视频 / 音频读取不出来」
     LaunchedEffect(tab, folder, query, granted) { vm.ensureMedia() }
     MediaPermissionEffect(granted = granted, request = askPermission)
 
@@ -183,95 +212,21 @@ fun IosHomeScreen(
     ) { hero.size.coerceAtLeast(1) }
     LaunchedEffect(pagerState.currentPage) { IosHomeUiState.heroPage = pagerState.currentPage }
 
+    val topOverlayPadding by animateDpAsState(
+        targetValue = when {
+            searchOpen -> 132.dp
+            topCapsuleCompact -> 62.dp
+            else -> 76.dp
+        },
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "iosTopInset"
+    )
+
     IosBackground {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                // ① 浮动玻璃胶囊：替代大标题导航栏与常驻工具栏
-                IosGlassBox(
-                    role = IosGlassRole.Capsule,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)
-                        .height(56.dp),
-                    alphaScale = 0.95f
-                ) {
-                    Row(
-                        Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            Modifier.size(38.dp)
-                                .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.2f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.PlayArrow, null, tint = Color.White,
-                                modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(str("影廊", "Atrium"), fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold, color = IosLabel,
-                                letterSpacing = 0.4.sp)
-                            Text("${all.size} ${T.itemsUnit}", fontSize = 9.sp,
-                                color = IosSecondaryLabel)
-                        }
-                        StageRoundButton(Icons.Default.Search, T.search) { searchOpen = !searchOpen }
-                        StageRoundButton(
-                            if (immersive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            str("沉浸浏览", "Immersive")
-                        ) { immersive = !immersive }
-                        Box {
-                            StageRoundButton(Icons.Default.ViewQuilt, T.layout) { layoutMenu = true }
-                            DropdownMenu(
-                                expanded = layoutMenu,
-                                onDismissRequest = { layoutMenu = false },
-                                modifier = Modifier.iosGlass(IosGlassRole.Card)
-                            ) {
-                                LibraryLayout.entries.forEach { m ->
-                                    DropdownMenuItem(
-                                        text = { Text(m.label, color = if (settings.layoutMode == m.ordinal) IosBlue else IosLabel) },
-                                        onClick = {
-                                            vm.store.update { it.copy(layoutMode = m.ordinal) }
-                                            layoutMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        StageRoundButton(Icons.Default.Refresh, T.rescan) { vm.scan() }
-                        StageRoundButton(Icons.Default.Settings, T.settings) { onSettings() }
-                    }
-                }
-
-                // ② 展开式搜索玻璃条：不常驻，点胶囊才浮出
-                AnimatedVisibility(
-                    visible = searchOpen,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = vm::setQuery,
-                        placeholder = { Text(T.search, fontSize = 12.sp, color = IosSecondaryLabel) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, tint = IosBlue, modifier = Modifier.size(17.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
-                                Icon(Icons.Default.Close, null, tint = IosSecondaryLabel, modifier = Modifier.size(16.dp))
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(20.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedTextColor = IosLabel,
-                            unfocusedTextColor = IosLabel
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                            .padding(horizontal = 18.dp)
-                            .iosGlass(IosGlassRole.Control)
-                    )
-                }
+                // 为浮动顶栏预留基础空间；开启玻璃且沉浸浏览时内容可平滑滑过顶栏下方形成真实折射
+                Spacer(Modifier.height(topOverlayPadding))
 
                 if (!loading && scanPhase != 0) {
                     LinearProgressIndicator(
@@ -295,9 +250,7 @@ fun IosHomeScreen(
                                 color = IosBlue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    items.isEmpty() && !all.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
-                        // v3.24：媒体库明明有文件，只是被分类/目录/搜索筛没了。
-                        // 旧版统一显示「未找到媒体文件」并让用户重扫，实际越扫越空。
+                    filteredEmpty || (items.isEmpty() && all.isNotEmpty()) -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(32.dp)) {
                             Box(Modifier.size(76.dp).iosGlass(IosGlassRole.Disc, tint = IosBlue,
@@ -317,7 +270,7 @@ fun IosHomeScreen(
                             Spacer(Modifier.height(18.dp))
                             IosPrimaryButton(
                                 text = str("清除筛选，显示全部", "Clear filters"),
-                                onClick = { vm.clearFilters() }
+                                onClick = { vm.clearFilters(); navCollapsed = false }
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(str("或点胶囊上的重新扫描", "or tap Rescan above"),
@@ -350,15 +303,12 @@ fun IosHomeScreen(
                         }
                     }
                     else -> {
-                        // v3.24 沉浸式：收起 Hero / 圆点 / 目录卷轴后，媒体画廊几乎占满整屏，
-                        // 一次能看到几十个视频音频，不再只在屏幕中间划一小条。
                         AnimatedVisibility(
                             visible = !immersive,
                             enter = fadeIn() + expandVertically(),
                             exit = fadeOut() + shrinkVertically()
                         ) {
                             Column {
-                                // ③ 大幅 Hero 轮播舞台
                                 HorizontalPager(
                                     state = pagerState,
                                     modifier = Modifier.fillMaxWidth().height(206.dp),
@@ -369,12 +319,11 @@ fun IosHomeScreen(
                                     if (m != null) StageHeroCard(
                                         item = m, store = vm.store,
                                         modifier = Modifier.fillMaxSize(),
-                                        onOpen = { onPlay(m, items, PlayOptions()) },
+                                        onOpen = { captureHomeAnchor(); onPlay(m, items, PlayOptions()) },
                                         onLongPress = { actionItem = m }
                                     )
                                 }
 
-                                // ④ 轮播圆点
                                 if (hero.isNotEmpty()) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -391,41 +340,47 @@ fun IosHomeScreen(
                             }
                         }
 
-                        // ⑤ 分类岛：沉浸时用一条 42dp 的紧凑分段行，分类入口始终可点
-                        if (immersive) {
-                            StageCompactTabs(tab, all) { vm.setTab(it) }
-                        } else {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                StageRing(
-                                    icon = Icons.Default.AutoAwesome,
-                                    label = T.all,
-                                    count = all.size,
-                                    selected = tab == 0,
-                                    color = IosBlue,
-                                    onClick = { vm.setTab(0) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StageRing(
-                                    icon = Icons.Default.Videocam,
-                                    label = T.video,
-                                    count = all.count { it.isVideo },
-                                    selected = tab == 1,
-                                    color = IosIndigo,
-                                    onClick = { vm.setTab(1) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StageRing(
-                                    icon = Icons.Default.Audiotrack,
-                                    label = T.audio,
-                                    count = all.count { !it.isVideo },
-                                    selected = tab == 2,
-                                    color = IosPink,
-                                    onClick = { vm.setTab(2) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                        // ⑤ 分类岛：向下滚动时可随顶栏平滑收起，向上滚动立即展开
+                        AnimatedVisibility(
+                            visible = !topCapsuleCompact || !immersive,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            if (immersive) {
+                                StageCompactTabs(tab, all) { captureHomeAnchor(); vm.setTab(it) }
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    StageRing(
+                                        icon = Icons.Default.AutoAwesome,
+                                        label = T.all,
+                                        count = all.size,
+                                        selected = tab == 0,
+                                        color = IosBlue,
+                                        onClick = { captureHomeAnchor(); vm.setTab(0) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StageRing(
+                                        icon = Icons.Default.Videocam,
+                                        label = T.video,
+                                        count = all.count { it.isVideo },
+                                        selected = tab == 1,
+                                        color = IosIndigo,
+                                        onClick = { captureHomeAnchor(); vm.setTab(1) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StageRing(
+                                        icon = Icons.Default.Audiotrack,
+                                        label = T.audio,
+                                        count = all.count { !it.isVideo },
+                                        selected = tab == 2,
+                                        color = IosPink,
+                                        onClick = { captureHomeAnchor(); vm.setTab(2) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
 
@@ -438,48 +393,181 @@ fun IosHomeScreen(
                             val buckets = remember(all) { vm.buckets() }
                             if (buckets.isNotEmpty()) {
                                 LazyRow(
-                                    state = IosHomeUiState.folderRowState,
+                                    state = vm.scrollStates.folderRow,
                                     contentPadding = PaddingValues(horizontal = 18.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     items(listOf(null to T.allFolders) +
                                         buckets.map { it.first to "${it.first} · ${it.second}" }) { (f, label) ->
                                         IosChip(label = label, selected = folder == f,
-                                            onClick = { vm.setFolder(f) })
+                                            onClick = { captureHomeAnchor(); vm.setFolder(f) })
                                     }
                                 }
                             }
                         }
 
-                        // ⑦ 画廊标题（沉浸时极简）
-                        Row(
-                            Modifier.fillMaxWidth().padding(
-                                start = 22.dp, end = 22.dp,
-                                top = if (immersive) 6.dp else 14.dp, bottom = 6.dp
-                            ),
-                            verticalAlignment = Alignment.CenterVertically
+                        // ⑦ 画廊标题（沉浸时极简，收起时隐藏让内容占满）
+                        AnimatedVisibility(
+                            visible = !topCapsuleCompact,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
                         ) {
-                            Text(str("精选画廊", "Gallery"), fontSize = if (immersive) 13.sp else 15.sp,
-                                fontWeight = FontWeight.Bold, color = IosLabel)
-                            Spacer(Modifier.width(8.dp))
-                            Text("${items.size}", fontSize = 10.sp, color = IosBlue)
-                            Spacer(Modifier.weight(1f))
-                            Text(LibraryLayout.from(settings.layoutMode).label,
-                                fontSize = 9.sp, color = IosSecondaryLabel)
+                            Row(
+                                Modifier.fillMaxWidth().padding(
+                                    start = 22.dp, end = 22.dp,
+                                    top = if (immersive) 4.dp else 12.dp, bottom = 6.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(str("精选画廊", "Gallery"), fontSize = if (immersive) 13.sp else 15.sp,
+                                    fontWeight = FontWeight.Bold, color = IosLabel)
+                                Spacer(Modifier.width(8.dp))
+                                Text("${items.size}", fontSize = 10.sp, color = IosBlue)
+                                Spacer(Modifier.weight(1f))
+                                Text(layout.label,
+                                    fontSize = 9.sp, color = IosSecondaryLabel)
+                            }
                         }
                         IosMediaGallery(
                             items = items,
-                            layout = LibraryLayout.from(settings.layoutMode),
+                            layout = layout,
                             settings = settings,
                             store = vm.store,
+                            scrollStates = vm.scrollStates,
                             modifier = Modifier.weight(1f),
-                            onOpen = { m -> onPlay(m, items, PlayOptions()) },
+                            onOpen = { m -> captureHomeAnchor(); onPlay(m, items, PlayOptions()) },
                             onLongPress = { m -> actionItem = m }
                         )
                     }
                 }
+            }
 
-                // v3.24：不再用 78dp 尾部占位挤压画廊；Dock 悬浮，画廊自带底部 contentPadding
+            // ① 浮动玻璃顶栏迁移到 IosGlassOverlay 兄弟层：真正采样并折射下方滚动的媒体内容
+            IosGlassOverlay("home-top") {
+                val overlayBd = LocalIosOverlayBackdrop.current
+                val capsuleHeight by animateDpAsState(
+                    targetValue = if (topCapsuleCompact) 48.dp else 56.dp,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                    label = "iosTopCapsuleH"
+                )
+                val capsuleVPad by animateDpAsState(
+                    targetValue = if (topCapsuleCompact) 6.dp else 10.dp,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                    label = "iosTopCapsulePad"
+                )
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
+                    IosGlassBox(
+                        role = IosGlassRole.Capsule,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = capsuleVPad)
+                            .height(capsuleHeight),
+                        alphaScale = 0.95f
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(if (topCapsuleCompact) 32.dp else 38.dp)
+                                    .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.2f)
+                                    .clickable { navCollapsed = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, tint = Color.White,
+                                    modifier = Modifier.size(if (topCapsuleCompact) 17.dp else 20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(str("影廊", "Atrium"), fontSize = if (topCapsuleCompact) 13.sp else 14.sp,
+                                    fontWeight = FontWeight.Bold, color = IosLabel,
+                                    letterSpacing = 0.4.sp, maxLines = 1)
+                                if (!topCapsuleCompact) {
+                                    Text("${all.size} ${T.itemsUnit}", fontSize = 9.sp,
+                                        color = IosSecondaryLabel, maxLines = 1)
+                                }
+                            }
+                            StageRoundButton(Icons.Default.Search, T.search, overlayBd) {
+                                vm.setSearchOpen(!searchOpen)
+                                if (!searchOpen) navCollapsed = false
+                            }
+                            StageRoundButton(
+                                if (immersive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                str("沉浸浏览", "Immersive"),
+                                overlayBd
+                            ) { immersive = !immersive }
+                            Box {
+                                StageRoundButton(Icons.Default.ViewQuilt, T.layout, overlayBd) { layoutMenu = true }
+                                DropdownMenu(
+                                    expanded = layoutMenu,
+                                    onDismissRequest = { layoutMenu = false },
+                                    modifier = Modifier.iosGlass(IosGlassRole.Card)
+                                ) {
+                                    LibraryLayout.entries.forEach { m ->
+                                        DropdownMenuItem(
+                                            text = { Text(m.label, color = if (settings.layoutMode == m.ordinal) IosBlue else IosLabel) },
+                                            onClick = {
+                                                captureHomeAnchor()
+                                                vm.store.update { it.copy(layoutMode = m.ordinal) }
+                                                layoutMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            StageRoundButton(Icons.Default.Refresh, T.rescan, overlayBd) { vm.scan() }
+                            StageRoundButton(Icons.Default.Settings, T.settings, overlayBd) {
+                                captureHomeAnchor()
+                                onSettings()
+                            }
+                        }
+                    }
+
+                    // ② 展开式搜索玻璃条（也在浮层中，打开时折射下方列表）
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        IosGlassBox(
+                            role = IosGlassRole.Control,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp)
+                                .height(50.dp),
+                            alphaScale = 0.95f
+                        ) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = vm::setQuery,
+                                placeholder = { Text(T.search, fontSize = 12.sp, color = IosSecondaryLabel) },
+                                leadingIcon = { Icon(Icons.Default.Search, null, tint = IosBlue, modifier = Modifier.size(17.dp)) },
+                                trailingIcon = {
+                                    if (query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
+                                        Icon(Icons.Default.Close, null, tint = IosSecondaryLabel, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedTextColor = IosLabel,
+                                    unfocusedTextColor = IosLabel
+                                ),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
             }
 
             // ⑦ 悬浮玻璃 Dock：LiquidGlassTabBar（全部/视频/音频/目录）+ 右侧独立圆形设置按钮
@@ -489,18 +577,29 @@ fun IosHomeScreen(
                 val layer = rememberGraphicsLayer()
                 val luminance = rememberGlassLuminance(layer)
                 val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+                val expandedWidth = (screenWidth - 96.dp).coerceAtLeast(210.dp)
                 val barWidth by animateDpAsState(
-                    targetValue = if (dockExpanded) (screenWidth - 96.dp) else 56.dp,
+                    targetValue = if (dockExpanded) expandedWidth else 56.dp,
                     animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
                     label = "iosDockFold"
                 )
-                val tabs = remember {
+                val selectedIdx = when {
+                    folder != null -> 3
+                    else -> tab.coerceIn(0, 2)
+                }
+                val tabs = remember(settings.language) {
                     listOf(
                         GlassTab(T.all) { Icon(Icons.Default.AutoAwesome, null, tint = IosLabel, modifier = Modifier.size(20.dp)) },
                         GlassTab(T.video) { Icon(Icons.Default.Videocam, null, tint = IosLabel, modifier = Modifier.size(20.dp)) },
                         GlassTab(T.audio) { Icon(Icons.Default.Audiotrack, null, tint = IosLabel, modifier = Modifier.size(20.dp)) },
                         GlassTab(str("目录", "Folders")) { Icon(Icons.Default.Folder, null, tint = IosLabel, modifier = Modifier.size(20.dp)) }
                     )
+                }
+                val activeCollapsedIcon = when (selectedIdx) {
+                    1 -> Icons.Default.Videocam
+                    2 -> Icons.Default.Audiotrack
+                    3 -> Icons.Default.Folder
+                    else -> Icons.Default.AutoAwesome
                 }
                 Row(
                     Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -511,43 +610,68 @@ fun IosHomeScreen(
                     if (overlayBd != null) {
                         LiquidGlassTabBar(
                             tabs = tabs,
-                            selectedTab = when {
-                                folder != null -> 3
-                                else -> tab.coerceIn(0, 2)
-                            },
+                            selectedTab = selectedIdx,
                             backdrop = overlayBd,
                             layer = layer,
                             luminance = luminance,
-                            availableWidth = barWidth,
+                            availableWidth = expandedWidth,
+                            displayWidth = barWidth,
                             onTabSelected = { i ->
+                                captureHomeAnchor()
+                                navCollapsed = false
                                 when (i) {
                                     0, 1, 2 -> { vm.setTab(i); vm.setFolder(null) }
                                     3 -> vm.setFolder(if (folder == null) vm.buckets().firstOrNull()?.first else null)
                                 }
                             },
                             collapsedContent = {
-                                Icon(Icons.Default.AutoAwesome, null, tint = IosLabel,
-                                    modifier = Modifier.size(20.dp))
+                                Box(
+                                    Modifier.fillMaxSize().clickable { navCollapsed = false },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(activeCollapsedIcon, str("展开导航栏", "Expand navigation"),
+                                        tint = IosLabel, modifier = Modifier.size(20.dp))
+                                }
                             }
                         )
                     } else {
-                        // 降级：原有胶囊 Dock，点击行为一个不少
-                        IosGlassBox(
-                            role = IosGlassRole.Capsule,
-                            modifier = Modifier.height(62.dp).padding(horizontal = 26.dp),
-                            alphaScale = 1.05f
-                        ) {
-                            Row(
-                                Modifier.fillMaxHeight().padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        // 降级：同样支持滚动自动收起成紧凑圆形按钮，点击即展开
+                        if (dockExpanded) {
+                            IosGlassBox(
+                                role = IosGlassRole.Capsule,
+                                modifier = Modifier.height(62.dp).padding(horizontal = 14.dp),
+                                alphaScale = 1.05f
                             ) {
-                                StageDockItem(Icons.Default.AutoAwesome, T.all, tab == 0, IosBlue) { vm.setTab(0) }
-                                StageDockItem(Icons.Default.Videocam, T.video, tab == 1, IosIndigo) { vm.setTab(1) }
-                                StageDockItem(Icons.Default.Audiotrack, T.audio, tab == 2, IosPink) { vm.setTab(2) }
-                                StageDockItem(Icons.Default.Folder, str("目录", "Folders"), folder != null, IosTeal) {
-                                    vm.setFolder(if (folder == null) vm.buckets().firstOrNull()?.first else null)
+                                Row(
+                                    Modifier.fillMaxHeight().padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    StageDockItem(Icons.Default.AutoAwesome, T.all, tab == 0 && folder == null, IosBlue) {
+                                        captureHomeAnchor(); vm.setTab(0); vm.setFolder(null)
+                                    }
+                                    StageDockItem(Icons.Default.Videocam, T.video, tab == 1 && folder == null, IosIndigo) {
+                                        captureHomeAnchor(); vm.setTab(1); vm.setFolder(null)
+                                    }
+                                    StageDockItem(Icons.Default.Audiotrack, T.audio, tab == 2 && folder == null, IosPink) {
+                                        captureHomeAnchor(); vm.setTab(2); vm.setFolder(null)
+                                    }
+                                    StageDockItem(Icons.Default.Folder, str("目录", "Folders"), folder != null, IosTeal) {
+                                        captureHomeAnchor()
+                                        vm.setFolder(if (folder == null) vm.buckets().firstOrNull()?.first else null)
+                                    }
                                 }
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(56.dp)
+                                    .iosGlass(IosGlassRole.Disc, tint = IosBlue, alphaScale = 1.2f)
+                                    .clickable { navCollapsed = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(activeCollapsedIcon, str("展开导航栏", "Expand navigation"),
+                                    tint = IosLabel, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -558,17 +682,20 @@ fun IosHomeScreen(
                             backdrop = bd,
                             imageVector = Icons.Default.Settings,
                             tint = IosOrange,
-                            onClick = onSettings
+                            onClick = { captureHomeAnchor(); onSettings() }
                         )
                     } else {
-                        StageRoundButton(Icons.Default.Settings, T.settings, onSettings)
+                        StageRoundButton(Icons.Default.Settings, T.settings) {
+                            captureHomeAnchor(); onSettings()
+                        }
                     }
                 }
             }
         }
 
         if (exporting || exportResult != null) {
-            Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 74.dp, start = 20.dp, end = 20.dp),
+                contentAlignment = Alignment.TopCenter) {
                 IosGlassBox(role = IosGlassRole.Card, tint = IosBlue, alphaScale = 1.1f) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (exporting) CircularProgressIndicator(color = IosBlue,
@@ -589,7 +716,7 @@ fun IosHomeScreen(
                 item = m,
                 store = vm.store,
                 onDismiss = { actionItem = null },
-                onPlay = { opt -> onPlay(m, items, opt); actionItem = null },
+                onPlay = { opt -> captureHomeAnchor(); onPlay(m, items, opt); actionItem = null },
                 onExport = { exportItem = m; actionItem = null }
             )
         }
@@ -597,27 +724,27 @@ fun IosHomeScreen(
 }
 
 /**
- * 顶部玻璃胶囊里的圆形按钮 → v3.41 改为 LiquidGlassIconButton（48dp）。
- * 顶栏位于内容层内部，只能采样「只录背景」的 backdrop（铁律：不得采样内容层自己）。
+ * 顶部玻璃胶囊里的圆形按钮：在顶栏浮层中优先采样外层 overlay backdrop，
+ * 普通页面内则采样仅录极光底的 control backdrop，避免递归采样。
  */
 @Composable
 private fun StageRoundButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     desc: String,
+    backdrop: com.duplayer.app.ui.liquidglass.PlatformBackdrop? = iosControlBackdrop(),
     onClick: () -> Unit
 ) {
-    val bd = iosControlBackdrop()
-    if (bd != null) {
+    if (backdrop != null) {
         LiquidGlassIconButton(
-            backdrop = bd,
+            backdrop = backdrop,
             imageVector = icon,
             tint = IosBlue,
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier.size(40.dp),
             onClick = onClick
         )
     } else {
         Box(
-            Modifier.size(38.dp)
+            Modifier.size(36.dp)
                 .iosGlass(IosGlassRole.Disc, alphaScale = 0.85f)
                 .clickable { onClick() },
             contentAlignment = Alignment.Center
@@ -791,15 +918,7 @@ private fun StageDockItem(
 }
 
 /**
- * v3.23：iOS 首页的**四种真实排版**（不再是「只有横向卷轴」）。
- *
- * GRID  → 自适应多列竖版海报网格，一屏能看到十几个视频（默认，解决「必须往右滑」）
- * LARGE → 两列大卡海报，封面更大、信息更完整
- * LIST  → 紧凑纵向列表，单屏条目最多
- * SHELF → 保留原来的横向货架，作为其中一种可选排版
- *
- * 四种排版各自使用 [IosHomeUiState] 里持久的滚动状态；离开首页去播放/设置再返回，
- * 不会回到第一个条目。key + contentType 让 Compose 复用条目，减少滚动时的重组。
+ * v3.43：iOS 首页四种排版统一绑定 [PlayerViewModel.scrollStates]，与经典首页共享跨页/跨进程恢复能力。
  */
 @Composable
 private fun IosMediaGallery(
@@ -807,28 +926,46 @@ private fun IosMediaGallery(
     layout: LibraryLayout,
     settings: PlayerSettings,
     store: SettingsStore,
+    scrollStates: LibraryScrollStates,
     modifier: Modifier = Modifier,
     onOpen: (MediaItem) -> Unit,
     onLongPress: (MediaItem) -> Unit
 ) {
-    val keyOf: (MediaItem) -> String = { "${it.id}_${it.type}" }
+    val keyOf: (MediaItem) -> String = { mediaStableKey(it) }
     when (layout) {
-        LibraryLayout.GRID, LibraryLayout.LARGE -> {
-            val columns = if (layout == LibraryLayout.LARGE) GridCells.Fixed(2)
-            else if (settings.gridColumns > 0) GridCells.Fixed(settings.gridColumns)
+        LibraryLayout.GRID -> {
+            val columns = if (settings.gridColumns > 0) GridCells.Fixed(settings.gridColumns)
             else GridCells.Adaptive(118.dp)
             LazyVerticalGrid(
-                state = IosHomeUiState.gridState,
+                state = scrollStates.grid,
                 columns = columns,
-                modifier = modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
+                modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(items, key = keyOf, contentType = { "stage_poster" }) { item ->
                     StagePosterCard(
                         item = item, showSize = settings.showFileSize, store = store,
-                        wide = layout == LibraryLayout.LARGE,
+                        wide = false,
+                        onOpen = onOpen, onLongPress = onLongPress
+                    )
+                }
+            }
+        }
+        LibraryLayout.LARGE -> {
+            LazyVerticalGrid(
+                state = scrollStates.large,
+                columns = GridCells.Fixed(2),
+                modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(items, key = keyOf, contentType = { "stage_poster" }) { item ->
+                    StagePosterCard(
+                        item = item, showSize = settings.showFileSize, store = store,
+                        wide = true,
                         onOpen = onOpen, onLongPress = onLongPress
                     )
                 }
@@ -836,9 +973,9 @@ private fun IosMediaGallery(
         }
         LibraryLayout.LIST -> {
             LazyColumn(
-                state = IosHomeUiState.listState,
-                modifier = modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
+                state = scrollStates.list,
+                modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 items(items, key = keyOf, contentType = { "stage_row" }) { item ->
@@ -851,9 +988,9 @@ private fun IosMediaGallery(
         }
         LibraryLayout.SHELF -> {
             LazyRow(
-                state = IosHomeUiState.rowState,
-                modifier = modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 92.dp),
+                state = scrollStates.shelf,
+                modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 148.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(items, key = keyOf, contentType = { "stage_shelf" }) { item ->
@@ -1002,7 +1139,7 @@ private fun IosMediaActionSheet(
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { onPlay(PlayOptions(startMs = store.getPosition(item.id),
+                                onClick = { onPlay(PlayOptions(startMs = store.getPosition(item),
                                     forceSoft = soft, speed = speed, aspect = aspect.name)) },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(11.dp),

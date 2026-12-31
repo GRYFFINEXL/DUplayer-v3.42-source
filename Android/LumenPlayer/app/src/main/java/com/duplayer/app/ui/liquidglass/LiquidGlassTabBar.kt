@@ -134,23 +134,23 @@ fun LiquidGlassTabBar(
     luminance: State<Float>,
     modifier: Modifier = Modifier,
     availableWidth: Dp = Dp.Unspecified,
+    displayWidth: Dp = Dp.Unspecified,
     onTabSelected: (Int) -> Unit,
     collapsedContent: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
-    val tabsCount = tabs.size
-    // Every tab must be the same width — the blob's position is `index * tabWidth` and the drag
-    // gesture divides by it, so uneven tabs would put the blob off its icon. What must NOT be
-    // fixed is the number itself: with a hardcoded TabWidth the capsule simply grew past the
-    // screen once a fourth tab appeared, and what fell off the right edge was the search FAB.
-    // [availableWidth] is the space the row actually hands this capsule, so the tabs divide up
-    // what exists instead of a guess. TabWidth stays as the cap, so 2 tabs on a tablet do not
-    // stretch into slabs.
+    val tabsCount = tabs.size.coerceAtLeast(1)
     val tabWidth = tabWidthFor(tabsCount, availableWidth)
     val fullWidth = tabWidth * tabsCount + BarInset * 2
-    val tabWidthPx = with(density) { tabWidth.toPx() }
+    val effectiveWidth = if (displayWidth.isSpecified) {
+        displayWidth.coerceIn(CollapsedBarSize, fullWidth.coerceAtLeast(CollapsedBarSize))
+    } else {
+        fullWidth
+    }
+    val tabWidthPx = with(density) { tabWidth.toPx() }.coerceAtLeast(1f)
     // The lambdas below are remembered; without this they would keep the width from first layout.
     val currentTabWidthPx by rememberUpdatedState(tabWidthPx)
+    val currentOnTabSelected by rememberUpdatedState(onTabSelected)
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val animationScope = rememberCoroutineScope()
     val barInteraction = rememberGlassInteraction()
@@ -204,7 +204,7 @@ fun LiquidGlassTabBar(
                 dampedDrag.animateToValue(index.toFloat())
                 // Taps already navigate directly from onClick; only drag-snap navigates here
                 // (prevents a double onTabSelected and avoids the dropped-tap race).
-                if (draggedFlag[0]) onTabSelected(index)
+                if (draggedFlag[0]) currentOnTabSelected(index)
             }
     }
 
@@ -212,7 +212,7 @@ fun LiquidGlassTabBar(
         modifier =
             modifier
                 .height(BarHeight)
-                .width(fullWidth)
+                .width(effectiveWidth)
                 // Press detection for the whole capsule lives on the outer Box — it's the common
                 // ancestor of the glass, blob and tab Row, so it sees the touch on the Initial pass
                 // before the children. The capsule glass sits underneath the Row and would never get
@@ -269,7 +269,13 @@ fun LiquidGlassTabBar(
                                             20f.dp.toPx()
                                     ) * LiquidGlassLook.blurFactor,
                                 )
-                                lens(10f.dp.toPx() * progress, 14f.dp.toPx() * progress, chromaticAberration = true)
+                                if (progress > 0.01f && size.minDimension > 4f) {
+                                    lens(
+                                        (10f.dp.toPx() * progress).coerceAtLeast(0.5f),
+                                        (14f.dp.toPx() * progress).coerceAtLeast(1f),
+                                        chromaticAberration = true,
+                                    )
+                                }
                             },
                             highlight = { Highlight.Default.copy(alpha = 0.6f) },
                             shadow = { Shadow(radius = 4f.dp, alpha = 0.4f) },

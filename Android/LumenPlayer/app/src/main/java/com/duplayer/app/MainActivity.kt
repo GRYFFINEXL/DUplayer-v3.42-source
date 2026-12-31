@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
     private val _pipMode = MutableStateFlow(false)
     private val _playOptions = MutableStateFlow(PlayOptions())
     private val _playToken = MutableStateFlow(0)
+    private val _resumePrompt = MutableStateFlow<com.duplayer.app.ui.ResumePromptState?>(null)
+    private val _fullscreen = MutableStateFlow(false)
     private var settingsFrom = "home"
     /** 播放页是从哪个界面进来的（返回键要回这里，不能一律回首页） */
     private var playerFrom = "home"
@@ -89,6 +91,8 @@ class MainActivity : ComponentActivity() {
     private var pipRequested = false
     /** v3.40：PiP 生命周期/延迟任务令牌，任何切换或用户重新起播都会作废旧任务 */
     private var pipLifecycleToken = 0
+    /** v3.43：离开播放页异步 stop() 令牌，防止快速重进播放页时被旧停止线程误杀 */
+    @Volatile private var stopSessionSeq = 0
     private var bgSuspendRunnable: Runnable? = null
     private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var afterDisclaimer = "home"
@@ -128,6 +132,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         GlassCapabilities.compute(applicationContext)
         GlassMonitor.install(application)
+        com.duplayer.app.ui.glass.GlassStateHolder.init(applicationContext)
 
         store = SettingsStore(applicationContext)
         vm = PlayerViewModel(application, store)
@@ -176,11 +181,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by store.state.collectAsState()
+            val rootScreen by screenFlow.collectAsState()
+            val glassCfg by com.duplayer.app.ui.glass.GlassStateHolder.config.collectAsState()
+            val glassTier by GlassCapabilities.tierFlow.collectAsState()
+            LaunchedEffect(glassCfg.tint) {
+                com.duplayer.app.ui.liquidglass.LiquidGlassLook.tint = glassCfg.tint
+            }
             // v3.20：iOS UI 用第 11 套 Apple 深色系统色板，让复用的浮层 / 权限卡片
             // / 解码选择器也保持 SwiftUI 语义色；切回其它界面自动恢复用户原皮肤。
             val iosSkin = settings.uiStyle == 3
-            // v3.41：iOS 皮肤不用定时位图截屏（真玻璃由 layerBackdrop 采样），其余皮肤照旧
-            com.duplayer.app.ui.glass.GlassBackdropHost(active = !iosSkin) {
+            val legacySamplerActive = (settings.uiStyle == 1 || settings.uiStyle == 2) && rootScreen != "player"
+            CompositionLocalProvider(
+                com.duplayer.app.ui.glass.LocalGlassConfig provides glassCfg,
+                com.duplayer.app.ui.glass.LocalGlassTier provides glassTier
+            ) {
+            // v3.43：经典与 iOS 皮肤走 Kyant layerBackdrop，播放页含 SurfaceView 绝不启用 8fps 软件抓屏
+            com.duplayer.app.ui.glass.GlassBackdropHost(active = legacySamplerActive) {
             DuPlayerTheme(
                 skinId = if (iosSkin) 11 else settings.skinId,
                 language = settings.language,
@@ -215,6 +231,8 @@ class MainActivity : ComponentActivity() {
                     val pipMode by _pipMode.collectAsState()
                     val playOptions by _playOptions.collectAsState()
                     val playToken by _playToken.collectAsState()
+                    val resumePrompt by _resumePrompt.collectAsState()
+                    val isFullscreen by _fullscreen.collectAsState()
                     val all by vm.all.collectAsState()
                     // v3.6：三套界面共用同一份状态机与引擎，仅切换呈现层
                     // 0 = 经典（原版） 1 = NEO 2 = 虚幻流体（v3.7）
@@ -222,7 +240,7 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(item?.id, item?.type) {
                         val cur = item ?: return@LaunchedEffect
                         com.duplayer.app.data.PlayHistory.record(
-                            cur, store.getPosition(cur.id), 0L
+                            cur, store.getPosition(cur), 0L
                         )
                         while (true) {
                             kotlinx.coroutines.delay(6000)
@@ -238,9 +256,9 @@ class MainActivity : ComponentActivity() {
                     val fluid = uiStyle == 2
                     val ios = uiStyle == 3
 
-                    // 媒体库滚动位置：跨播放页 / 设置页切换保持，不回到列表顶部
-                    val libraryListState = rememberLazyListState()
-                    val libraryGridState = rememberLazyGridState()
+                    // v3.43：媒体库滚动位置由 PlayerViewModel 统一持有，跨播放页/设置页/皮肤切换精准保持
+                    val libraryListState = vm.scrollStates.list
+                    val libraryGridState = vm.scrollStates.grid
 
                     // 下拉状态栏媒体控制：实时更新封面/标题/进度/上下首
                     // v3.4：旧实现每 1000ms 在主线程调 getThumbnail/getAlbumArt ——
@@ -297,8 +315,8 @@ class MainActivity : ComponentActivity() {
                             val now = System.currentTimeMillis()
                             if (t > 0 && now - lastPositionWriteAt >= 1000L) {
                                 lastPositionWriteAt = now
-                                if (len <= 0 || t < len - 3000) store.setPosition(cur.id, t)
-                                else store.clearPosition(cur.id)
+                                if (len <= 0 || t < len - 3000) store.setPosition(cur, t)
+                                else store.clearPosition(cur)
                             }
                         }
                     }
@@ -341,10 +359,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // 迷你播放条是它的兄弟节点，采样这一层；播放页含 SurfaceView，不录制
+                    // 迷你播放条与续播提示条是它的兄弟节点，采样这一层；播放页含 SurfaceView 或关闭玻璃时不录制
                     val rootGlass = rememberLayerBackdrop()
+                    val rootGlassActive = screen != "player" && (uiStyle == 0 || ios) &&
+                        glassCfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID &&
+                        GlassCapabilities.canRefract(glassTier)
                     Box(Modifier.fillMaxSize().then(
-                        if (screen != "player" && (uiStyle == 0 || ios)) Modifier.layerBackdrop(rootGlass)
+                        if (rootGlassActive) Modifier.layerBackdrop(rootGlass)
                         else Modifier)) {
                     when (screen) {
                         "home" -> if (ios) com.duplayer.app.ui.ios.IosHomeScreen(
@@ -439,6 +460,7 @@ class MainActivity : ComponentActivity() {
                                 hasPrev = idx > 0,
                                 hasNext = idx >= 0 && idx < queue.size - 1,
                                 pipMode = pipMode,
+                                isFullscreen = isFullscreen,
                                 onPrev = { go(-1) },
                                 onNext = { go(1) },
                                 onBack = { leavePlayer() },
@@ -523,6 +545,7 @@ class MainActivity : ComponentActivity() {
                                 hasPrev = idx > 0,
                                 hasNext = idx >= 0 && idx < queue.size - 1,
                                 pipMode = pipMode,
+                                isFullscreen = isFullscreen,
                                 onPrev = { go(-1) },
                                 onNext = { go(1) },
                                 onBack = { leavePlayer() },
@@ -550,7 +573,7 @@ class MainActivity : ComponentActivity() {
                         !historyOpen && !aboutOpen && metaItem == null) {
                         androidx.compose.runtime.CompositionLocalProvider(
                             com.duplayer.app.ui.glass.LocalClassicBackdrop provides
-                                rootGlass.takeIf { uiStyle == 0 || ios }
+                                rootGlass.takeIf { rootGlassActive }
                         ) {
                         com.duplayer.app.ui.MiniPlayerBar(
                             uiStyle = uiStyle,
@@ -558,6 +581,25 @@ class MainActivity : ComponentActivity() {
                             engine = engine!!,
                             modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
                             onClick = { resumePlayerSession() }
+                        )
+                        }
+                    } else if (screen == "home" && resumePrompt != null && !photoOpen && !onlineOpen &&
+                        !historyOpen && !aboutOpen && metaItem == null) {
+                        // v3.43：离开播放页回到媒体库后的紧凑续播提示条；关闭仅隐藏提示，绝不清进度/历史
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.duplayer.app.ui.glass.LocalClassicBackdrop provides
+                                rootGlass.takeIf { rootGlassActive }
+                        ) {
+                        com.duplayer.app.ui.ResumePromptBanner(
+                            prompt = resumePrompt,
+                            uiStyle = uiStyle,
+                            store = store,
+                            onContinue = { p ->
+                                _resumePrompt.value = null
+                                openPlayer(p.item, p.queue, PlayOptions(startMs = p.positionMs))
+                            },
+                            onDismiss = { _resumePrompt.value = null },
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
                         )
                         }
                     }
@@ -620,17 +662,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
+            }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // v3.5：点通知栏回到正在播放的音频（离开播放页后音频仍在后台播放）
+        // v3.5：点通知栏回到正在播放的音频（离开播放页后音频仍在后台播放），不重播
         if (intent.getBooleanExtra(MediaNotification.EXTRA_OPEN_PLAYER, false)) {
-            if (_playing.value != null) _screen.value = "player"
+            resumePlayerSession()
             return
         }
         val item = itemFromIntent(intent) ?: return
+        stopSessionSeq++
+        _resumePrompt.value = null
         _playOptions.value = PlayOptions()
         _playToken.value++
         pipLifecycleToken++
@@ -705,15 +750,18 @@ class MainActivity : ComponentActivity() {
         }
         if (next != null) {
             saveCurrentPosition()
+            stopSessionSeq++
             _playOptions.value = PlayOptions()
-            _playToken.value++
+            val nextToken = _playToken.value + 1
+            _playToken.value = nextToken
             vm.setCurrent(next)
             _playing.value = next
             if (force) {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     // 前台时 Compose 已重组并 play，避免重复重开；后台时补一次
                     if (engine?.currentItemKey() != "${next.id}_${next.type}") {
-                        val r = if (store.state.value.resumePlayback) store.getPosition(next.id) else 0L
+                        val r = if (store.state.value.resumePlayback) store.getPosition(next) else 0L
+                        engine?.markSessionToken(nextToken)
                         engine?.play(next, if (r > 3000) r else 0L)
                     }
                 }, 500)
@@ -729,6 +777,7 @@ class MainActivity : ComponentActivity() {
             com.duplayer.app.data.PlayHistory.markCompleted(
                 cur, try { engine?.getLength() ?: 0L } catch (_: Throwable) { 0L }
             )
+            store.clearPosition(cur)
         }
         if (s.repeatMode == 1) { engine?.play(cur); return }
         if (!s.autoNext) return
@@ -747,30 +796,35 @@ class MainActivity : ComponentActivity() {
         }
         if (target != null) {
             saveCurrentPosition()
+            stopSessionSeq++
             _playOptions.value = PlayOptions()
-            _playToken.value++
+            val nextToken = _playToken.value + 1
+            _playToken.value = nextToken
             vm.setCurrent(target)
             _playing.value = target
             // v3.5：音频在媒体库后台播放时 PlayerScreen 不在组合里，必须直接驱动引擎切下一首
             if (_screen.value != "player") {
-                val r = if (s.resumePlayback) store.getPosition(target.id) else 0L
+                val r = if (s.resumePlayback) store.getPosition(target) else 0L
+                engine?.markSessionToken(nextToken)
                 engine?.play(target, if (r > 3000) r else 0L)
             }
         }
     }
 
-    /** 在 stop / 切歌前保存进度，保证再次点击同一文件从上次位置继续 */
-    private fun saveCurrentPosition() {
-        val cur = _playing.value ?: return
-        if (!store.state.value.resumePlayback) return
-        val e = engine ?: return
+    /** 在 stop / 切歌 / 离开播放页前保存进度与历史，返回采样到的 (positionMs, engineLengthMs) */
+    private fun saveCurrentPosition(): Pair<Long, Long> {
+        val cur = _playing.value ?: return 0L to 0L
+        val e = engine ?: return 0L to 0L
         val t = try { e.getTime() } catch (_: Throwable) { 0L }
         val len = try { e.getLength() } catch (_: Throwable) { 0L }
-        // len=0（VLC 尚未报出长度）时不能用 t >= -3000 判定片尾，否则会误清除合法进度
-        if (t > 3000 && (len <= 0 || t < len - 3000)) store.setPosition(cur.id, t)
-        else if (len > 0 && t >= len - 3000) store.clearPosition(cur.id)
-        // v3.8：离开播放页时把最终位置写进历史（看完的条目标记为已看完）
+        if (store.state.value.resumePlayback) {
+            // len=0（VLC 尚未报出长度）时不能用 t >= -3000 判定片尾，否则会误清除合法进度
+            if (t > 3000L && (len <= 0L || t < len - 3000L)) store.setPosition(cur, t)
+            else if (len > 0L && t >= len - 3000L) store.clearPosition(cur)
+        }
+        // 即使关闭续播开关，依然写入播放历史，避免历史记录出现空白
         com.duplayer.app.data.PlayHistory.record(cur, t, len)
+        return t to len
     }
 
     /**
@@ -815,6 +869,8 @@ class MainActivity : ComponentActivity() {
             playerFrom = now
             if (now != "settings") playerReturnHistory = false
         }
+        stopSessionSeq++
+        _resumePrompt.value = null
         _queue.value = queue
         _playOptions.value = options
         _playToken.value++
@@ -826,23 +882,24 @@ class MainActivity : ComponentActivity() {
         uiHandler.post { updatePipParams() }
     }
 
-    /** v3.25：底部迷你进度条点击后回到当前播放会话，不重新起播、不重置进度。 */
+    /** v3.25：底部迷你进度条 / 通知栏点击后回到当前播放会话，不重新起播、不重置进度。 */
     private fun resumePlayerSession() {
         if (_playing.value == null) return
+        stopSessionSeq++
+        _resumePrompt.value = null
         pipLifecycleToken++
         _screen.value = "player"
         uiHandler.post { updatePipParams() }
     }
 
     private fun leavePlayer() {
-        // v3.5：音频播放中按返回，只退出播放页，不打断播放（通知栏保留，可点通知回到播放页）。
-        // 视频 / 已暂停 / 已播完 仍按原逻辑停止并清理。
+        // v3.5：音频播放中按返回，只退出播放页，不打断播放（通知栏与迷你条保留，可随时回到播放页）。
+        // 视频 / 已暂停音频 / 已播完：先精确保存进度，弹出紧凑续播提示条，再序列化后台停止引擎。
         val cur = _playing.value
+        val curQueue = _queue.value
         val keepAudio = cur != null && !cur.isVideo &&
-            engine?.state?.value?.playing == true
-        // v3.18：先把界面切回上一页，再停引擎。
-        // 损坏音频/网络流上 player.stop() 可能阻塞主线程（之前就是「点了没反应、
-        // 返回键也退不出去」的来源），因此停止动作一律丢到后台线程。
+            (engine?.state?.value?.playing == true || engine?.isUsbActive() == true)
+        val (savedPosMs, savedLenMs) = saveCurrentPosition()
         val from = playerFrom
         val backToHistory = playerReturnHistory
         playerReturnHistory = false
@@ -856,15 +913,28 @@ class MainActivity : ComponentActivity() {
         }
         setBrightness(-1f)
         if (fullscreen) toggleFullscreen()
-        if (keepAudio) return
-        saveCurrentPosition()
+        if (keepAudio) {
+            _resumePrompt.value = null
+            return
+        }
+        if (cur != null && from == "home") {
+            _resumePrompt.value = com.duplayer.app.ui.ResumePromptState.createIfEligible(
+                item = cur,
+                positionMs = savedPosMs,
+                engineDurationMs = savedLenMs,
+                queue = curQueue,
+                resumeEnabled = store.state.value.resumePlayback
+            )
+        }
         _playing.value = null
-        Thread {
-            // 用户可能马上又点开另一条：离开的清理不能把新会话一起停掉
-            if (_screen.value == "player") return@Thread
+        val stopSeqAt = ++stopSessionSeq
+        Thread({
+            // 用户可能马上又点开另一条：序列化校验令牌，绝不误停新会话
+            if (stopSeqAt != stopSessionSeq || _screen.value == "player") return@Thread
             runCatching { engine?.setBackgroundSuspended(false) }
+            if (stopSeqAt != stopSessionSeq || _screen.value == "player") return@Thread
             runCatching { engine?.stop() }
-        }.start()
+        }, "du-leave-stop").start()
     }
 
     // ---------- 画中画（v3.40 显式状态机） ----------
@@ -1025,9 +1095,13 @@ class MainActivity : ComponentActivity() {
         val e = engine
         if (!actualPip && !_pipMode.value) {
             // 请求进入 PiP 但系统没回调：回滚 ENTERING_PIP，避免状态机卡在过渡态
-            if (pipRequested || e?.currentPlaybackPhase() == com.duplayer.app.player.PlaybackPhase.ENTERING_PIP) {
+            val phase = e?.currentPlaybackPhase()
+            if (pipRequested || phase == com.duplayer.app.player.PlaybackPhase.ENTERING_PIP) {
                 pipRequested = false
                 e?.onPipEnterCanceled()
+            } else if (phase == com.duplayer.app.player.PlaybackPhase.EXITING_PIP) {
+                // 退出过渡若因 Surface 重建使 guard 变化而滞留，回到前台时主动收敛
+                e.onPipExited(null)
             }
             return
         }
@@ -1103,6 +1177,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyFullscreen(on: Boolean) {
         fullscreen = on
+        _fullscreen.value = on
         val c = WindowCompat.getInsetsController(window, window.decorView)
         if (on) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -1157,6 +1232,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        GlassCapabilities.onForegroundResume(applicationContext)
         // v3.24：点了系统文件选择器 / 权限页 / 其它功能再回来，统一兜底媒体库，
         // 避免 MediaStore 瞬时返回空导致首页「未找到媒体文件」。
         if (::vm.isInitialized) vm.ensureMedia()

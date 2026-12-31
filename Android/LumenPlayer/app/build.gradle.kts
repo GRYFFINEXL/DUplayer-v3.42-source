@@ -1,4 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -14,6 +16,27 @@ val includeV7a: Boolean = providers.gradleProperty("includeV7a").orNull == "true
 // 把 .so 以压缩方式打进 APK（安装时解压到 /data），体积再降约 40%。
 val compressNative: Boolean = providers.gradleProperty("compressNative").orNull == "true"
 
+// v3.43：发布签名配置只从环境变量或未入库的 keystore.properties 读取，严禁在源码中硬编码明文口令。
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) keystorePropsFile.inputStream().use { load(it) }
+}
+fun signingProp(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingProp("DUPLAYER_STORE_FILE", "storeFile")
+    ?.let { path -> File(path).let { if (it.isAbsolute) it else rootProject.file(path) } }
+    ?.takeIf { it.isFile }
+    ?: rootProject.file("keystore/duplayer-release.jks").takeIf { it.isFile }
+val releaseStorePassword = signingProp("DUPLAYER_STORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingProp("DUPLAYER_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingProp("DUPLAYER_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -28,8 +51,8 @@ android {
         applicationId = "com.duplayer.app"
         minSdk = 31
         targetSdk = 34
-        versionCode = 42
-        versionName = "3.42"
+        versionCode = 43
+        versionName = "3.43"
         vectorDrawables { useSupportLibrary = true }
         // 真机分发只保留 arm64（minSdk 31 → Android 12+ 真机均为 64 位）。
         // 需要模拟器/32 位兼容时用 -PincludeX86=true / -PincludeV7a=true 单独出测试包。
@@ -44,19 +67,21 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            // v3.29：源码包未附带原作者旧签名，这里使用工程内自带的新发布密钥（说明见 keystore/签名说明.txt）。
-            // 如需沿用旧版签名覆盖安装，把旧 .jks 放到该路径并同步下面四项即可。
-            storeFile = rootProject.file("keystore/duplayer-release.jks")
-            storePassword = "duplayer2026"
-            keyAlias = "duplayer"
-            keyPassword = "duplayer2026"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             // 只删未引用代码 + 不混淆（VLC JNI 靠类名/方法名回调，混淆必崩）
             isMinifyEnabled = true
             isShrinkResources = true

@@ -105,8 +105,9 @@ size_t DsdPacker::packNativeDsd32(
     size_t d = 0;
     for (size_t g = 0; g < groups; ++g) {
         for (uint32_t ch = 0; ch < channels; ++ch) {
-            // UAC2 RAW_DATA / XMOS Native DSD32 惯例：每声道 4 字节 MSB-first 传输
-            for (int k = 3; k >= 0; --k) {
+            // UAC2 RAW_DATA / XMOS / Amanero Native DSD32 (SNDRV_PCM_FORMAT_DSD_U32_BE)：
+            // 按时间先后顺序将每声道 4 字节写入 USB 线序 [b0, b1, b2, b3]，每字节 MSB-first。
+            for (int k = 0; k < 4; ++k) {
                 uint8_t b = src[s + static_cast<size_t>(k) * channels + ch];
                 if (lsbFirst) b = kBitRev.lut[b];
                 dst[d++] = b;
@@ -115,6 +116,36 @@ size_t DsdPacker::packNativeDsd32(
         s += groupIn;
     }
     return d;
+}
+
+void DsdPacker::fillDoPSilence(
+    uint8_t* dst,
+    size_t bytes,
+    uint32_t channels,
+    uint32_t subslotSize,
+    int& markerToggle
+) {
+    if (!dst || bytes == 0 || channels == 0 || (subslotSize != 3 && subslotSize != 4)) return;
+    const size_t frameBytes = static_cast<size_t>(channels) * subslotSize;
+    const size_t frames = bytes / frameBytes;
+    size_t d = 0;
+    for (size_t f = 0; f < frames; ++f) {
+        const uint8_t marker = (markerToggle & 1) == 0 ? 0x05 : 0xFA;
+        markerToggle ^= 1;
+        for (uint32_t ch = 0; ch < channels; ++ch) {
+            if (subslotSize == 4) {
+                dst[d++] = 0x00;
+                dst[d++] = 0x69;
+                dst[d++] = 0x69;
+                dst[d++] = marker;
+            } else {
+                dst[d++] = 0x69;
+                dst[d++] = 0x69;
+                dst[d++] = marker;
+            }
+        }
+    }
+    while (d < bytes) dst[d++] = 0x00;
 }
 
 } // namespace usb_exclusive

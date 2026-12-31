@@ -44,6 +44,8 @@ class MediaCodecPcmSource private constructor(
     private val channels = spec.channelCount
     private val bytesPerFrame = channels * (spec.bitDepth / 8)
 
+    private var configuredEncoding: Int = AudioFormat.ENCODING_PCM_16BIT
+
     private fun ensureStarted() {
         if (started) return
         started = true
@@ -53,8 +55,8 @@ class MediaCodecPcmSource private constructor(
         extractor = ex
         val fmt = ex.getTrackFormat(trackIndex)
         val dec = MediaCodec.createDecoderByType(mime)
-        val want = fmt.getString(MediaFormat.KEY_MIME) ?: mime
-        // 请求原生位深输出；不支持时逐级回退（float / 16-bit），绝不重采样
+        // 请求原生位深输出；必须保留原轨 MediaFormat 中的 csd-0/1/2 与声道掩码等关键配置，
+        // 绝不能用空白 createAudioFormat 丢掉 csd（会导致 AAC/ALAC/FLAC/Opus 解码失败或静音）。
         var configured = false
         val tryEncodings = if (outEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
             listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
@@ -64,12 +66,26 @@ class MediaCodecPcmSource private constructor(
         var lastErr: Throwable? = null
         for (enc in tryEncodings) {
             try {
-                val cfg = MediaFormat.createAudioFormat(want, spec.sampleRate, channels)
+                val cfg = ex.getTrackFormat(trackIndex)
                 cfg.setInteger(MediaFormat.KEY_PCM_ENCODING, enc)
                 dec.configure(cfg, null, null, 0)
                 dec.start()
+                configuredEncoding = enc
                 configured = true
                 break
+            } catch (t: Throwable) {
+                lastErr = t
+                runCatching { dec.reset() }
+            }
+        }
+        if (!configured) {
+            // 兜底：部分解码器不允许在 configure 时显式传 KEY_PCM_ENCODING，原样传入 trackFormat
+            try {
+                val rawCfg = ex.getTrackFormat(trackIndex)
+                dec.configure(rawCfg, null, null, 0)
+                dec.start()
+                configuredEncoding = AudioFormat.ENCODING_PCM_16BIT
+                configured = true
             } catch (t: Throwable) {
                 lastErr = t
                 runCatching { dec.reset() }
@@ -129,7 +145,7 @@ class MediaCodecPcmSource private constructor(
                     dec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     inputDone = true
                 } else {
-                    dec.queueInputBuffer(inIdx, 0, sampleSize, ex.sampleTime, 0)
+                    dec.queueInputBuffer(inIdx, 0, sampleSize, ex.sampleTime.coerceAtLeast(0L), 0)
                     ex.advance()
                 }
             }
@@ -144,7 +160,8 @@ class MediaCodecPcmSource private constructor(
                 val chunk = convert(outBuf)
                 if (chunk.isNotEmpty()) {
                     pending = if (pendingPos >= pending.size) chunk else pending.copyOfRange(pendingPos, pending.size) + chunk
-                    if (pendingPos >= pending.size) pendingPos = 0
+                    // 无论此前是否还有剩余未读字节，压缩拼接后的新数组下标都必须从 0 开始
+                    pendingPos = 0
                 }
             }
             dec.releaseOutputBuffer(outIdx, false)
@@ -156,10 +173,15 @@ class MediaCodecPcmSource private constructor(
 
     private fun convert(outBuf: ByteBuffer): ByteArray {
         // 部分机型/解码器不回传 KEY_PCM_ENCODING（或 getInteger 抛异常），
-        // 此时按配置时请求的格式解读，绝不能让推流协程因一次元数据缺失而中断播放。
+        // 此时按实际配置成功的格式（而非初始请求的 24-bit）解读，避免把 16-bit 数据当 24-bit 解析成噪声。
         val actualEnc = runCatching {
-            codec?.outputFormat?.getInteger(MediaFormat.KEY_PCM_ENCODING) ?: outEncoding
-        }.getOrDefault(outEncoding)
+            val outFmt = codec?.outputFormat
+            if (outFmt != null && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                configuredEncoding
+            }
+        }.getOrDefault(configuredEncoding)
         val nSamples: Int
         val samples: IntArray
         when (actualEnc) {

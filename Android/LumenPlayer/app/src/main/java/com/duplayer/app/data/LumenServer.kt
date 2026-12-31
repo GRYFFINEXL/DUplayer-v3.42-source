@@ -107,11 +107,55 @@ object LumenServer {
     private val media = ConcurrentHashMap<String, MediaRef>()
     private val cache = ConcurrentHashMap<String, Pair<Long, LumenExtractors.Result>>()
     private val assetEtags = ConcurrentHashMap<String, String>()
+    @Volatile private var lastEvictAt = 0L
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var pool: java.util.concurrent.ExecutorService? = null
     @Volatile private var appContext: Context? = null
     @Volatile var port: Int = 0; private set
+
+    private fun evictExpired(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEvictAt < 60_000L) return
+        lastEvictAt = now
+        val expiredSids = HashSet<String>()
+        sessions.entries.forEach { (id, s) ->
+            if (now - s.createdAt > SESSION_TTL_MS) expiredSids.add(id)
+        }
+        expiredSids.forEach { sessions.remove(it) }
+        if (expiredSids.isNotEmpty() || media.size > 4096) {
+            media.entries.removeIf { !sessions.containsKey(it.value.sessionId) }
+        }
+        cache.entries.removeIf { now - it.value.first > CACHE_TTL_MS }
+    }
+
+    /** 检查签名 CDN URL（如 YouTube expire= / Instagram oe=）是否已临近或超过过期时间。 */
+    internal fun isUrlExpired(url: String, nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        val query = url.substringAfter('?', "")
+        if (query.isEmpty()) return false
+        for (part in query.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = part.substring(0, eq).lowercase()
+            val v = part.substring(eq + 1).substringBefore('#')
+            val expSec = when (k) {
+                "expire", "expires", "deadline" -> v.toLongOrNull()
+                "oe" -> v.toLongOrNull(16)
+                else -> null
+            } ?: continue
+            if (expSec in 1_500_000_000L..4_000_000_000L && expSec <= nowEpochSec + 60L) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasExpiredSignedUrl(result: LumenExtractors.Result): Boolean {
+        val nowSec = System.currentTimeMillis() / 1000L
+        return result.candidates.any { c ->
+            isUrlExpired(c.url, nowSec) || (c.audioUrl != null && isUrlExpired(c.audioUrl, nowSec))
+        }
+    }
 
     /** 启动（幂等）；返回监听端口。失败返回 0，UI 会显示明确错误态而不是黑屏。 */
     fun start(ctx: Context): Int {
@@ -145,7 +189,7 @@ object LumenServer {
         runCatching { pool?.shutdownNow() }
         pool = null
         port = 0
-        sessions.clear(); media.clear()
+        sessions.clear(); media.clear(); cache.clear()
     }
 
     private fun acceptLoop(s: ServerSocket) {
@@ -163,9 +207,14 @@ object LumenServer {
 
     // ------------------------------------------------------------------ 路由
     private class Req(
-        val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray
+        val method: String, val path: String, val query: String, val headers: Map<String, String>, val body: ByteArray
     ) {
         fun header(name: String): String? = headers[name.lowercase()]
+        fun queryParam(name: String): String? = query.split('&')
+            .firstOrNull { it.substringBefore('=').equals(name, ignoreCase = true) }
+            ?.substringAfter('=', "")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
     }
 
     private fun handle(socket: Socket) {
@@ -192,7 +241,14 @@ object LumenServer {
                     off += n
                 }
             }
-            val req = Req(parts[0].uppercase(), parts[1].substringBefore('?'), hs, body)
+            val rawTarget = parts[1]
+            val req = Req(
+                parts[0].uppercase(),
+                rawTarget.substringBefore('?'),
+                rawTarget.substringAfter('?', ""),
+                hs,
+                body
+            )
             route(req, out)
         } catch (_: Throwable) {
             runCatching {
@@ -219,15 +275,18 @@ object LumenServer {
     }
 
     private fun route(req: Req, out: OutputStream) = when {
-        req.path == "/api/health" -> json(out, 200, JSONObject()
-            .put("ok", true).put("version", "3.37-duplayer")
-            .put("yt_dlp", appContext?.let { YtDlpUpdater.installedVersion(it) } ?: YtDlpUpdater.BASELINE_VERSION)
-            .put("engine_ready", YtDlpEngine.isReady())
-            .put("engine_error", YtDlpEngine.lastError().orEmpty())
-            .put("proxy", appContext?.let { NetworkProxy.effectiveProxy(it)?.maskedUrl() ?: "" } ?: "")
-            .put("sites", appContext?.let { YtDlpUpdater.siteKeys(it).size } ?: 0)
-            .put("sessions", sessions.size)
-            .put("cache_entries", cache.size).put("time", System.currentTimeMillis() / 1000))
+        req.path == "/api/health" -> {
+            evictExpired()
+            json(out, 200, JSONObject()
+                .put("ok", true).put("version", "3.43-duplayer")
+                .put("yt_dlp", appContext?.let { YtDlpUpdater.installedVersion(it) } ?: YtDlpUpdater.BASELINE_VERSION)
+                .put("engine_ready", YtDlpEngine.isReady())
+                .put("engine_error", YtDlpEngine.lastError().orEmpty())
+                .put("proxy", appContext?.let { NetworkProxy.effectiveProxy(it)?.maskedUrl() ?: "" } ?: "")
+                .put("sites", appContext?.let { YtDlpUpdater.siteKeys(it).size } ?: 0)
+                .put("sessions", sessions.size)
+                .put("cache_entries", cache.size).put("time", System.currentTimeMillis() / 1000))
+        }
 
         req.path == "/api/proxy" && req.method == "GET" -> {
             val ctx = appContext
@@ -298,7 +357,14 @@ object LumenServer {
         try {
             val current = NetworkProxy.loadConfig(ctx)
             val mode = payload.optString("mode", current.mode).trim().lowercase()
-            val customUrl = if (payload.has("custom_url")) payload.optString("custom_url").trim() else current.customUrl
+            val incomingUrl = if (payload.has("custom_url")) payload.optString("custom_url").trim() else current.customUrl
+            // 若前端原样回传了脱敏后的 custom_url（含 ***），保留既有真实凭据，不覆写成明文 ***
+            val currentMasked = NetworkProxy.parseProxyUrl(current.customUrl)?.maskedUrl()
+            val customUrl = if (!currentMasked.isNullOrBlank() && incomingUrl == currentMasked) {
+                current.customUrl
+            } else {
+                incomingUrl
+            }
             val forceIpv4 = if (payload.has("force_ipv4")) payload.optBoolean("force_ipv4", false) else current.forceIpv4
             val autoUpdate = if (payload.has("auto_update")) payload.optBoolean("auto_update", true) else current.autoUpdate
             NetworkProxy.saveConfig(ctx, NetworkProxy.Config(mode, customUrl, forceIpv4, autoUpdate))
@@ -330,28 +396,45 @@ object LumenServer {
             .put("evidence_count", s.evidence.size))
     }
 
-    /** Cookies 是用户显式提供的可选身份验证输入，加密存储、明确披露、可随时清除。 */
+    /** Cookies 是用户显式提供的可选身份验证输入，支持多站点分别加密存储、明确披露、按站点或全部随时清除。 */
     private fun apiCookies(req: Req, out: OutputStream) {
         val ctx = appContext ?: return json(out, 500, errorBody("INTERNAL", "服务尚未就绪", "重新进入功能页。"))
+        fun cookiesStatusJson(): JSONObject {
+            val sites = CookieVault.configuredSites(ctx)
+            return JSONObject().put("ok", true)
+                .put("configured", sites.isNotEmpty())
+                .put("sites", JSONArray(sites))
+                .put("disclosure", CookieVault.DISCLOSURE)
+        }
         when (req.method) {
-            "GET" -> json(out, 200, JSONObject().put("ok", true)
-                .put("configured", CookieVault.has(ctx))
-                .put("disclosure", CookieVault.DISCLOSURE))
-            "DELETE" -> { CookieVault.clear(ctx); cache.clear()
-                json(out, 200, JSONObject().put("ok", true).put("configured", false)) }
+            "GET" -> json(out, 200, cookiesStatusJson())
+            "DELETE" -> {
+                val bodySite = runCatching { JSONObject(String(req.body, Charsets.UTF_8)).optString("site") }.getOrNull()
+                val targetSite = req.queryParam("site") ?: bodySite?.takeIf { it.isNotBlank() }
+                if (!targetSite.isNullOrBlank()) CookieVault.clearSite(ctx, targetSite)
+                else CookieVault.clear(ctx)
+                cache.clear()
+                json(out, 200, cookiesStatusJson().put("message",
+                    if (!targetSite.isNullOrBlank()) "已清除 $targetSite 的本机 Cookies" else "已清除全部站点 Cookies"))
+            }
             "POST" -> {
                 val p = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
                     ?: return json(out, 400, errorBody("BAD_INPUT", "格式不对", "检查输入后重试。"))
                 val cookies = p.optString("cookies").trim()
-                if (cookies.isBlank()) { CookieVault.clear(ctx); cache.clear()
-                    return json(out, 200, JSONObject().put("ok", true).put("configured", false)) }
-                val site = CookieScope.site(p.optString("site"))
-                    ?: return json(out, 400, errorBody("BAD_INPUT", "缺少 Cookie 所属站点", "请提供 site，例如 instagram.com。"))
+                val rawSite = p.optString("site").trim()
+                if (cookies.isBlank()) {
+                    if (rawSite.isNotBlank()) CookieVault.clearSite(ctx, rawSite)
+                    else CookieVault.clear(ctx)
+                    cache.clear()
+                    return json(out, 200, cookiesStatusJson().put("message",
+                        if (rawSite.isNotBlank()) "已清除 $rawSite 的 Cookies" else "已清除全部 Cookies"))
+                }
+                val site = CookieScope.site(rawSite)
+                    ?: return json(out, 400, errorBody("BAD_INPUT", "缺少 Cookie 所属站点", "请提供 site，例如 youtube.com、x.com 或 instagram.com。"))
                 val ok = CookieVault.save(ctx, site, cookies)
                 if (!ok) return json(out, 500, errorBody("INTERNAL", "加密存储失败", "请稍后重试。"))
                 cache.clear()
-                json(out, 200, JSONObject().put("ok", true).put("configured", true)
-                    .put("disclosure", CookieVault.DISCLOSURE))
+                json(out, 200, cookiesStatusJson().put("message", "已加密保存 $site 的本机 Cookies"))
             }
             else -> json(out, 405, errorBody("BAD_INPUT", "不支持的方法", "使用 GET / POST / DELETE。"))
         }
@@ -364,6 +447,7 @@ object LumenServer {
             "GET" -> json(out, 200, BiliAuth.statusJson(ctx))
             "DELETE" -> {
                 BiliAuth.clear(ctx)
+                clearBilibiliWebViewCookies()
                 cache.clear()
                 json(out, 200, BiliAuth.statusJson(ctx).put("message", "已退出哔哩哔哩登录并清除本机会话"))
             }
@@ -372,7 +456,7 @@ object LumenServer {
                     ?: return json(out, 400, errorBody("BAD_INPUT", "登录态格式不对", "重新打开登录页再试一次。"))
                 val cookie = p.optString("cookies").trim()
                 if (cookie.isBlank()) {
-                    BiliAuth.clear(ctx); cache.clear()
+                    BiliAuth.clear(ctx); clearBilibiliWebViewCookies(); cache.clear()
                     return json(out, 200, BiliAuth.statusJson(ctx).put("message", "已清除本机会话"))
                 }
                 if (!BiliCookies.isLoggedIn(BiliCookies.sanitize(cookie))) {
@@ -389,20 +473,40 @@ object LumenServer {
         }
     }
 
+    /** 退出 B 站时同步过期 WebView CookieManager 里的 bilibili 会话 Cookie，避免下次打开登录页自动复用旧号。 */
+    private fun clearBilibiliWebViewCookies() {
+        runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            val domains = listOf("https://www.bilibili.com", "https://passport.bilibili.com", "https://api.bilibili.com")
+            val keys = listOf("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid")
+            for (d in domains) {
+                for (k in keys) {
+                    cm.setCookie(d, "$k=; Max-Age=0; Path=/; Domain=.bilibili.com")
+                    cm.setCookie(d, "$k=; Max-Age=0; Path=/")
+                }
+            }
+            cm.flush()
+        }
+    }
+
     // ------------------------------------------------------------------ 解析
     private fun apiParse(req: Req, out: OutputStream) {
+        evictExpired()
         val started = System.currentTimeMillis()
         val payload = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
             ?: return json(out, 400, errorBody("BAD_INPUT", "请求格式不对", "重新粘贴链接再试一次。"))
         val text = payload.optString("url").trim()
         val part = payload.optInt("part", 0).takeIf { it > 0 }
+        val force = payload.optBoolean("force", false)
         try {
             val rawUrl = LumenExtractors.extractUrl(text)
                 ?: throw LumenExtractors.badInput("没有识别到有效链接，请粘贴完整的 http/https 视频链接")
             val normalized = LumenExtractors.normalizeUrl(rawUrl)
             val key = "$normalized|p=${part ?: ""}"
             val now = System.currentTimeMillis()
-            val cached = cache[key]?.takeIf { now - it.first < CACHE_TTL_MS }
+            val cached = if (force) null else cache[key]?.takeIf {
+                now - it.first < CACHE_TTL_MS && !hasExpiredSignedUrl(it.second)
+            }
             val result: LumenExtractors.Result
             val hit: Boolean
             if (cached != null) {
@@ -491,6 +595,8 @@ object LumenServer {
     private fun publicSession(s: Session, parseMs: Int, hit: Boolean): JSONObject {
         val m = s.result.manifest
         if (m != null) {
+            val parts = JSONArray()
+            s.result.parts.forEach { p -> parts.put(JSONObject().put("index", p.index).put("title", p.title)) }
             return ManifestJson.toSession(
                 m,
                 sessionId = s.id,
@@ -501,8 +607,13 @@ object LumenServer {
                 motionUrls = s.galleryTokens.map { it.motionToken?.let { t -> "/api/stream/$t" } },
                 coverUrl = s.coverToken?.let { "/api/stream/$it" },
                 bgmUrl = s.bgmToken?.let { "/api/stream/$it" },
-                parseMs = parseMs, cacheHit = hit, expiresIn = s.expiresIn()
-            ).put("playback_resolution", s.playbackResolution)
+                parseMs = parseMs, cacheHit = hit, expiresIn = s.expiresIn(),
+                sourceLabel = s.result.sourceLabel
+            )
+                .put("parts", parts)
+                .put("selected_part", s.result.selectedPart ?: JSONObject.NULL)
+                .put("embed_url", s.result.embedUrl ?: JSONObject.NULL)
+                .put("playback_resolution", s.playbackResolution)
                 .put("evidence", JSONArray().apply { s.evidence.forEach { put(it) } })
         }
         val variants = JSONArray()
@@ -521,7 +632,8 @@ object LumenServer {
                 .put("size", c?.size ?: JSONObject.NULL)
                 .put("bitrate", c?.bitrate ?: JSONObject.NULL)
                 .put("url", "/api/stream/$t")
-                .put("audio_url", at?.let { "/api/stream/$it" } ?: JSONObject.NULL))
+                .put("audio_url", at?.let { "/api/stream/$it" } ?: JSONObject.NULL)
+                .put("audio_mime", c?.audioMime ?: JSONObject.NULL))
         }
         val gallery = JSONArray()
         s.galleryTokens.forEachIndexed { idx, gt ->
@@ -575,35 +687,37 @@ object LumenServer {
 
     // ------------------------------------------------------------------ 媒体代理
     private fun apiStream(req: Req, out: OutputStream) {
+        evictExpired()
         val t = req.path.removePrefix("/api/stream/")
         val ref = media[t]
-        if (ref == null) return json(out, 410, errorBody("LINK_EXPIRED", "播放链接已过期", "重新解析一次就能继续观看。"))
+        if (ref == null) return json(out, 410, errorBody("LINK_EXPIRED", "播放链接已过期", "重新解析即可继续观看。"))
         val session = sessions[ref.sessionId]
-        if (session == null) return json(out, 410, errorBody("LINK_EXPIRED", "播放链接已过期", "重新解析一次就能继续观看。"))
+        if (session == null) return json(out, 410, errorBody("LINK_EXPIRED", "播放链接已过期", "重新解析即可继续观看。"))
         val headOnly = req.method == "HEAD"
-        val base = HashMap(ref.headers)
+        val base = LinkedHashMap(ref.headers)
         req.header("range")?.let { base["Range"] = it }
         req.header("if-range")?.let { base["If-Range"] = it }
         req.header("if-none-match")?.let { base["If-None-Match"] = it }
         base["Accept-Encoding"] = "identity"
 
-        // v3.30：分四级头部策略：
-        // 1) 原头（含 Cookie/Referer，TikTok 等强依赖）
-        // 2) 去 Origin（保留 Cookie）
-        // 3) 去 Origin + Cookie（B 站/抖音 CDN 有时拒绝多余 Cookie）
-        // 4) 最小头（仅保留已有的 Referer，不向 YouTube/X/IG CDN 伪造错误 Referer）
-        val noOrigin = HashMap(base).apply { remove("Origin") }
-        val stripped = HashMap(base).apply { remove("Origin"); remove("Cookie") }
-        val minimal = HashMap<String, String>().apply {
-            put("User-Agent", base["User-Agent"] ?: LumenExtractors.MOBILE_UA)
-            base["Referer"]?.let { put("Referer", it) }
+        fun headerIgnoreCase(map: Map<String, String>, name: String): String? =
+            map.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+        // v3.43：大小写不敏感地移除敏感/冲突请求头，防止 lowercase "origin"/"cookie" 绕过降级策略
+        val noOrigin = base.filterKeys { !it.equals("Origin", ignoreCase = true) }
+        val stripped = base.filterKeys {
+            !it.equals("Origin", ignoreCase = true) && !it.equals("Cookie", ignoreCase = true)
+        }
+        val minimal = LinkedHashMap<String, String>().apply {
+            put("User-Agent", headerIgnoreCase(base, "User-Agent") ?: LumenExtractors.MOBILE_UA)
+            headerIgnoreCase(base, "Referer")?.let { put("Referer", it) }
             put("Accept", "*/*")
             put("Accept-Encoding", "identity")
-            base["Range"]?.let { put("Range", it) }
-            base["If-Range"]?.let { put("If-Range", it) }
+            headerIgnoreCase(base, "Range")?.let { put("Range", it) }
+            headerIgnoreCase(base, "If-Range")?.let { put("If-Range", it) }
         }
         val strategies = listOf(base, noOrigin, stripped, minimal)
-            .distinctBy { it.entries.sortedBy { e -> e.key }.toString() }
+            .distinctBy { it.entries.sortedBy { e -> e.key.lowercase() }.toString() }
         val urls = (listOf(ref.url) + ref.backups).distinct().take(5)
 
         fun openConn(u: String, hd: Map<String, String>): HttpURLConnection =
@@ -617,10 +731,12 @@ object LumenServer {
                 hd.forEach { (k, v) -> setRequestProperty(k, v) }
             }
 
-        // 跨站跳转时不携带 Cookie
+        // 跨站跳转时严禁携带 Cookie 与 Authorization（大小写不敏感）
         fun headersFor(start: String, next: String, hd: Map<String, String>): Map<String, String> =
             if (CookieScope.sameSite(java.net.URL(start).host, java.net.URL(next).host)) hd
-            else hd.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+            else hd.filterKeys {
+                !it.equals("Cookie", ignoreCase = true) && !it.equals("Authorization", ignoreCase = true)
+            }
 
         var lastCode = 0
         var lastErr = ""
@@ -660,6 +776,8 @@ object LumenServer {
                     lastCode = code
                     android.util.Log.d(TAG, "stream retry $code: $current")
                     runCatching { c.disconnect() }
+                    // 404 / 410 资源不存在，换请求头无意义，直接切下一条备用地址
+                    if (code == 404 || code == 410) break
                     continue
                 }
                 try {
@@ -683,9 +801,9 @@ object LumenServer {
     private fun proxyResponse(conn: HttpURLConnection, code: Int, ref: MediaRef, session: Session,
                               req: Req, out: OutputStream, realUrl: String) {
         val ct = (conn.contentType ?: ref.mime ?: "application/octet-stream").substringBefore(';').trim()
-        val isPlaylist = ref.kind == "hls" &&
-            (ct.contains("mpegurl", true) || ct.contains("m3u8", true) ||
-                realUrl.contains(".m3u8", true)) && code in 200..299 && req.method != "HEAD"
+        val urlLooksHls = ct.contains("mpegurl", true) || ct.contains("m3u8", true) ||
+            realUrl.contains(".m3u8", true)
+        val maybePlaylist = (ref.kind == "hls" || urlLooksHls) && code in 200..299 && req.method != "HEAD"
         if (code in 400..499 && code != 416) {
             val body = errorBody("UPSTREAM_${code}", "视频源拒绝访问（HTTP ${code}）", "链接可能已过期，重新解析即可继续观看。")
             return json(out, 502, body)
@@ -693,17 +811,58 @@ object LumenServer {
         if (code >= 500) {
             return json(out, 502, errorBody("UPSTREAM_ERROR", "视频源暂时没有响应", "稍等几秒后重试，或重新解析。"))
         }
-        if (isPlaylist) {
-            val bytes = runCatching { conn.inputStream.use { it.readBytes().take(2_000_000).toByteArray() } }
-                .getOrDefault(ByteArray(0))
-            session.record(bytes.size.toLong())
-            val rewritten = rewritePlaylist(String(bytes, Charsets.UTF_8), ref, session, realUrl)
-            val outBytes = rewritten.toByteArray(Charsets.UTF_8)
+        if (maybePlaylist) {
+            // 探测正文前 7 字节是否以 #EXTM3U 开头（支持无 .m3u8 后缀的 HLS 子清单，如 YouTube/X）
+            val rawStream = BufferedInputStream(conn.inputStream, 64 * 1024)
+            rawStream.mark(64)
+            val peek = ByteArray(16)
+            val peekLen = runCatching { rawStream.read(peek) }.getOrDefault(0)
+            rawStream.reset()
+            val headText = if (peekLen > 0) String(peek, 0, peekLen, Charsets.ISO_8859_1).trimStart('\uFEFF', ' ', '\t', '\r', '\n') else ""
+            val isRealPlaylist = headText.startsWith("#EXTM3U") || urlLooksHls
+            if (isRealPlaylist) {
+                val bytes = runCatching {
+                    val buf = ByteArrayOutputStream()
+                    val tmp = ByteArray(16 * 1024)
+                    var total = 0
+                    while (total < 2_000_000) {
+                        val n = rawStream.read(tmp, 0, minOf(tmp.size, 2_000_000 - total))
+                        if (n <= 0) break
+                        buf.write(tmp, 0, n); total += n
+                    }
+                    rawStream.close()
+                    buf.toByteArray()
+                }.getOrDefault(ByteArray(0))
+                session.record(bytes.size.toLong())
+                val rewritten = rewritePlaylist(String(bytes, Charsets.UTF_8), ref, session, realUrl)
+                val outBytes = rewritten.toByteArray(Charsets.UTF_8)
+                val extra = LinkedHashMap<String, String>()
+                extra["Cache-Control"] = "no-store"
+                extra["Access-Control-Allow-Origin"] = "*"
+                writeHead(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", outBytes.size.toLong(), extra)
+                out.write(outBytes)
+                return
+            }
+            // 非清单（例如分片），从已 reset 的流继续透传
             val extra = LinkedHashMap<String, String>()
+            listOf("content-range", "accept-ranges", "etag", "last-modified").forEach { k ->
+                conn.getHeaderField(k)?.let { extra[headerName(k)] = it }
+            }
+            if (!extra.containsKey("Accept-Ranges")) extra["Accept-Ranges"] = "bytes"
             extra["Cache-Control"] = "no-store"
             extra["Access-Control-Allow-Origin"] = "*"
-            writeHead(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", outBytes.size.toLong(), extra)
-            if (req.method != "HEAD") out.write(outBytes)
+            val len = conn.getHeaderFieldLong("Content-Length", -1L)
+            writeHead(out, code, ct, len, extra)
+            val buf = ByteArray(64 * 1024)
+            rawStream.use { input ->
+                while (true) {
+                    val n = try { input.read(buf) } catch (_: Throwable) { -1 }
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    session.record(n.toLong())
+                }
+            }
+            out.flush()
             return
         }
         val extra = LinkedHashMap<String, String>()
@@ -735,25 +894,35 @@ object LumenServer {
     /** 把清单里的每个 URL 换成同源 /api/stream 地址（分片/子清单/EXT-X-MAP/KEY 全覆盖）。 */
     private fun rewritePlaylist(text: String, ref: MediaRef, session: Session, base: String): String {
         val sb = StringBuilder()
+        var nextLineIsVariantPlaylist = false
         text.lineSequence().forEach { raw ->
             val line = raw.trimEnd('\r')
             when {
                 line.isBlank() -> sb.append(line).append('\n')
                 line.startsWith("#") && line.contains("URI=\"", true) -> {
+                    val isSubPlaylistTag = line.startsWith("#EXT-X-MEDIA", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-I-FRAME-STREAM-INF", ignoreCase = true)
                     val replaced = HLS_URI_RE.replace(line) { m ->
                         val abs = LumenExtractors.absolutize(base, m.groupValues[1])
-                        val t = registerMedia(session.id, abs, ref.headers,
-                            if (abs.contains(".m3u8", true)) "hls" else "binary", null)
+                        val kind = if (isSubPlaylistTag || abs.contains(".m3u8", true)) "hls" else "binary"
+                        val t = registerMedia(session.id, abs, ref.headers, kind, null)
                         "URI=\"/api/stream/$t\""
                     }
                     sb.append(replaced).append('\n')
                 }
-                line.startsWith("#") -> sb.append(line).append('\n')
+                line.startsWith("#") -> {
+                    if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                        nextLineIsVariantPlaylist = true
+                    }
+                    sb.append(line).append('\n')
+                }
                 else -> {
                     val abs = LumenExtractors.absolutize(base, line.trim())
+                    val isSub = nextLineIsVariantPlaylist || abs.contains(".m3u8", true)
+                    nextLineIsVariantPlaylist = false
                     if (!abs.startsWith("http")) { sb.append(line).append('\n'); return@forEach }
                     val t = registerMedia(session.id, abs, ref.headers,
-                        if (abs.contains(".m3u8", true)) "hls" else "binary", null)
+                        if (isSub) "hls" else "binary", null)
                     sb.append("/api/stream/$t").append('\n')
                 }
             }

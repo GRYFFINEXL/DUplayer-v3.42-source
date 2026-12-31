@@ -101,6 +101,8 @@ object FallbackExtractors {
 
         val details = root.optJSONArray("mediaDetails")
         if (details != null) {
+            val singleVideo = details.length() == 1 &&
+                details.optJSONObject(0)?.optString("type").equals("video", ignoreCase = true)
             for (i in 0 until details.length()) {
                 val m = details.optJSONObject(i) ?: continue
                 when (m.optString("type").lowercase()) {
@@ -109,25 +111,57 @@ object FallbackExtractors {
                         val variants = m.optJSONObject("video_info")?.optJSONArray("variants")
                         var bestUrl: String? = null
                         var bestRate = -1
+                        var hlsUrl: String? = null
+                        val allMp4 = ArrayList<Pair<String, Int>>()
                         if (variants != null) {
                             for (j in 0 until variants.length()) {
                                 val v = variants.optJSONObject(j) ?: continue
-                                if (!v.optString("content_type").contains("mp4", true)) continue
                                 val u = v.optString("url")
                                 if (!u.startsWith("http")) continue
+                                val ct = v.optString("content_type").lowercase()
+                                if (ct.contains("mpegurl") || u.contains(".m3u8", true)) {
+                                    if (hlsUrl == null) hlsUrl = u
+                                    continue
+                                }
+                                if (!ct.contains("mp4")) continue
                                 val rate = v.optInt("bitrate", 0)
+                                allMp4.add(u to rate)
                                 if (rate > bestRate) { bestRate = rate; bestUrl = u }
                             }
                         }
                         val thumb = m.optString("media_url_https").takeIf { it.startsWith("http") } ?: bestUrl
                         val w = m.optJSONObject("original_info")?.optInt("width", 0)?.takeIf { it > 0 }
                         val h = m.optJSONObject("original_info")?.optInt("height", 0)?.takeIf { it > 0 }
-                        if (bestUrl != null) {
+                        if (singleVideo && (allMp4.isNotEmpty() || hlsUrl != null)) {
+                            allMp4.sortedByDescending { it.second }.forEach { (u, rate) ->
+                                val dims = Regex("""/(\d{3,4})x(\d{3,4})/""").find(u)
+                                val vw = dims?.groupValues?.getOrNull(1)?.toIntOrNull() ?: w
+                                val vh = dims?.groupValues?.getOrNull(2)?.toIntOrNull() ?: h
+                                val ss = if (vw != null && vh != null) minOf(vw, vh) else (vh ?: 0)
+                                val q = when {
+                                    ss >= 1080 -> "1080P"; ss >= 720 -> "720P"; ss >= 480 -> "480P"
+                                    ss >= 360 -> "360P"; else -> "原画"
+                                }
+                                videos.add(LumenExtractors.Candidate(
+                                    url = u, headers = headers, kind = "binary", label = q, quality = q,
+                                    width = vw, height = vh, mime = "video/mp4",
+                                    bitrate = (rate / 1000).takeIf { it > 0 }, container = "mp4"
+                                ))
+                            }
+                            if (hlsUrl != null) {
+                                videos.add(LumenExtractors.Candidate(
+                                    url = hlsUrl, headers = headers, kind = "hls", label = "HLS", quality = "自动",
+                                    width = w, height = h, mime = "application/vnd.apple.mpegurl", container = "hls"
+                                ))
+                            }
+                        } else if (bestUrl != null || hlsUrl != null) {
+                            val playU = bestUrl ?: hlsUrl!!
                             val isGif = m.optString("type").equals("animated_gif", true)
                             gallery.add(LumenExtractors.GalleryItem(
-                                thumb ?: bestUrl, headers, if (isGif) "live_photo" else "video",
-                                motionUrl = bestUrl, motionHeaders = headers, width = w, height = h,
-                                mime = "video/mp4", label = if (isGif) "动图 ${gallery.size + 1}" else "视频 ${gallery.size + 1}"
+                                thumb ?: playU, headers, if (isGif) "live_photo" else "video",
+                                motionUrl = playU, motionHeaders = headers, width = w, height = h,
+                                mime = if (bestUrl != null) "video/mp4" else "application/vnd.apple.mpegurl",
+                                label = if (isGif) "动图 ${gallery.size + 1}" else "视频 ${gallery.size + 1}"
                             ))
                         }
                     }
@@ -167,10 +201,15 @@ object FallbackExtractors {
             )
         }
         if (videos.isNotEmpty()) {
+            val thumb = details?.optJSONObject(0)?.optString("media_url_https")?.takeIf { it.startsWith("http") }
+                ?: video?.optString("thumbnail_url")?.takeIf { it.startsWith("http") }
+            val first = videos.first()
             return LumenExtractors.Result(
                 source = "x-syndication", sourceLabel = "X", title = title, author = author,
-                coverUrl = video?.optString("thumbnail_url")?.takeIf { it.startsWith("http") },
-                coverHeaders = headers, kind = "video", engine = "native",
+                width = first.width, height = first.height,
+                coverUrl = thumb, coverHeaders = headers,
+                kind = if (first.kind == "hls") "hls" else "video",
+                engine = if (first.kind == "hls") "hls.js" else "native",
                 candidates = videos
             )
         }
@@ -194,18 +233,29 @@ object FallbackExtractors {
         return id.toString()
     }
 
-    private fun instagramShortcode(url: String): String? =
-        Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""").find(url)?.groupValues?.getOrNull(1)
-            ?: Regex("""instagr\.am/p/([A-Za-z0-9_-]+)""").find(url)?.groupValues?.getOrNull(1)
+    internal fun instagramShortcode(url: String): String? =
+        Regex("""instagram\.com/(?:[^/?#]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)
+            ?: Regex("""instagr\.am/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+                .find(url)?.groupValues?.getOrNull(1)
 
     private fun extractInstagramFallback(url: String): LumenExtractors.Result? {
         // 1) 现有 embed 页面解析（含轮播 edge_sidecar_to_children）
         runCatching { MediaCarouselExtractor.extractInstagram(url) }.getOrNull()?.let { return it }
-        // 2) 移动端 v1 media info 接口
-        val code = instagramShortcode(url) ?: return null
+        // 2) 移动端 v1 media info 接口（支持 /share/ 短链先展开）
+        var targetUrl = url
+        var code = instagramShortcode(targetUrl)
+        if (code == null && targetUrl.contains("/share/", ignoreCase = true)) {
+            targetUrl = runCatching {
+                LumenExtractors.http(targetUrl, mapOf("User-Agent" to LumenExtractors.MOBILE_UA), method = "HEAD").finalUrl
+            }.getOrDefault(targetUrl)
+            code = instagramShortcode(targetUrl)
+        }
+        if (code == null) return null
+        val wantsVideo = targetUrl.contains("/reel", true) || targetUrl.contains("/tv/", true)
         val mediaId = instagramMediaId(code) ?: return null
         val headers = mapOf(
-            "User-Agent" to "Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; SM-S911B; dm3q; samsungexynos9820; en_US; 458229237)",
+            "User-Agent" to "Instagram 360.0.0.52.192 Android (34/14; 420dpi; 1080x2400; samsung; SM-S918B; dm3q; qcom; en_US; 674182594)",
             "X-IG-App-ID" to "936619743392459",
             "Accept" to "application/json",
             "Referer" to "https://www.instagram.com/"
@@ -217,7 +267,9 @@ object FallbackExtractors {
         for (ep in endpoints) {
             val r = runCatching { LumenExtractors.http(ep, headers, maxBytes = MAX_JSON) }.getOrNull() ?: continue
             if (r.code !in 200..299 || r.body.isBlank()) continue
-            parseInstagramApiV1(r.body, headers)?.let { return it }
+            val parsed = parseInstagramApiV1(r.body, headers) ?: continue
+            if (wantsVideo && parsed.kind == "gallery" && parsed.gallery.all { it.type == "image" }) continue
+            return parsed
         }
         return null
     }
@@ -861,6 +913,7 @@ object FallbackExtractors {
         val bestAudio = audios.sortedWith(
             compareByDescending<Fmt> { it.mime.contains("mp4", true) }.thenByDescending { it.bitrate }
         ).firstOrNull()
+        val bestAudioCodec = bestAudio?.let { if (it.mime.contains("webm", true)) "opus" else "aac" }
 
         val candidates = ArrayList<LumenExtractors.Candidate>()
         data class TierKey(val shortSide: Int, val container: String)
@@ -904,22 +957,34 @@ object FallbackExtractors {
                     width = f.w.takeIf { it > 0 }, height = f.h.takeIf { it > 0 },
                     mime = f.mime, bitrate = (f.bitrate / 1000).takeIf { it > 0 },
                     audioUrl = bestAudio.url, audioHeaders = headers, audioMime = bestAudio.mime,
-                    vcodec = f.vcodec, acodec = "aac", container = f.container,
+                    vcodec = f.vcodec, acodec = bestAudioCodec, container = f.container,
                     fps = f.fps.takeIf { it > 0 }?.toDouble(),
                     formatId = "yt-$videoId-${f.itag}-vo"
                 ))
             }
         }
+        // HLS manifest support for YouTube livestreams or HLS-only clients (e.g. iOS)
+        val hlsUrl = sd.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
+        if (hlsUrl != null) {
+            candidates.add(LumenExtractors.Candidate(
+                url = hlsUrl, headers = headers, kind = "hls", label = "HLS 自适应", quality = "自动",
+                mime = "application/vnd.apple.mpegurl", container = "hls",
+                formatId = "yt-$videoId-hls"
+            ))
+        }
         if (candidates.isEmpty()) return null
+        val sorted = candidates.sortedByDescending { c ->
+            (((c.width ?: 0).coerceAtMost(c.height ?: 0)) * 10000) + (c.bitrate ?: 0)
+        }
+        val first = sorted.first()
         return LumenExtractors.Result(
             source = "youtube-innertube", sourceLabel = "YouTube", title = title, author = author,
             duration = duration,
             coverUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
             coverHeaders = mapOf("User-Agent" to LumenExtractors.MOBILE_UA),
-            kind = "video", engine = "native",
-            candidates = candidates.sortedByDescending { c ->
-                (((c.width ?: 0).coerceAtMost(c.height ?: 0)) * 10000) + (c.bitrate ?: 0)
-            }
+            kind = if (first.kind == "hls") "hls" else "video",
+            engine = if (first.kind == "hls") "hls.js" else "native",
+            candidates = sorted
         )
     }
 }

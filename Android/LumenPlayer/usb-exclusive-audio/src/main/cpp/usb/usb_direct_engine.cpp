@@ -29,9 +29,11 @@ constexpr uint8_t UAC1_GET_MIN = 0x82;
 constexpr uint8_t UAC1_GET_MAX = 0x83;
 constexpr uint8_t UAC1_GET_RES = 0x84;
 
-constexpr uint8_t UAC2_CS_CUR = 0x01;      // SET_CUR (OUT)
-constexpr uint8_t UAC2_CS_GET_CUR = 0x81;    // GET_CUR (IN)，UAC2 沿用 USB 类请求方向位
-constexpr uint8_t UAC2_CS_GET_RANGE = 0x82; // GET_RANGE (IN)，用于探测硬件音量范围
+// UAC2 规范 Table A-14：方向仅由 bmRequestType bit 7 决定（OUT=0x21 / IN=0xA1），
+// bRequest 固定为 CUR=0x01、RANGE=0x02（不可沿用 UAC1 的 0x81/0x82，否则标准 UAC2 DAC 直接 STALL/-EPIPE）。
+constexpr uint8_t UAC2_CS_CUR = 0x01;
+constexpr uint8_t UAC2_CS_GET_CUR = 0x01;
+constexpr uint8_t UAC2_CS_GET_RANGE = 0x02;
 
 constexpr uint8_t UAC_CS_SAM_FREQ_CONTROL = 0x01;
 constexpr uint8_t UAC_FU_MUTE_CONTROL = 0x01;
@@ -185,6 +187,7 @@ UsbDirectOpenResult UsbDirectEngine::open(
     payloadBytes_.store(0, std::memory_order_release);
     lastFeedbackMs_.store(0, std::memory_order_release);
     startupVolumeApplied_.store(false, std::memory_order_release);
+    flushRequested_.store(false, std::memory_order_release);
     volumeRestoreNeeded_ = false;
     originalVolumeDbX256_ = 0;
     currentVolumeDbX256_ = 0;
@@ -371,7 +374,10 @@ bool UsbDirectEngine::controlTransfer(
     ctrl.data = data;
     const int rc = ioctl(fd_, USBDEVFS_CONTROL, &ctrl);
     if (rc < 0) {
-        if (errno == ENODEV) notifyDisconnected(ENODEV);
+        // controlTransfer 在持有 apiMutex_ 时调用，绝不在此同步触发可能重入 close() 的 disconnectCb_
+        if (errno == ENODEV || errno == ESHUTDOWN) {
+            disconnected_.store(true, std::memory_order_release);
+        }
         UE_LOGW("USB control transfer failed: reqType=0x%02x req=0x%02x val=0x%04x idx=0x%04x errno=%d",
                 requestType, request, value, index, errno);
         return false;
@@ -553,9 +559,23 @@ bool UsbDirectEngine::writeHardwareVolumeDbX256Locked(int32_t dbX256) {
     write_u16_le(payload, static_cast<uint16_t>(static_cast<int16_t>(clamped)));
     const uint16_t wIndex = static_cast<uint16_t>((static_cast<uint16_t>(activeFu_.unitId) << 8) | activeFu_.interfaceNumber);
     const uint8_t req = (activeFu_.uacVersion == 2) ? UAC2_CS_CUR : UAC1_SET_CUR;
-    const uint8_t ch = activeFu_.supportsMasterVolume ? 0 : 1;
-    const uint16_t wValue = static_cast<uint16_t>((UAC_FU_VOLUME_CONTROL << 8) | ch);
-    if (!controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 2)) return false;
+    bool ok = false;
+    if (activeFu_.supportsMasterVolume) {
+        const uint16_t wValue = static_cast<uint16_t>((UAC_FU_VOLUME_CONTROL << 8) | 0u);
+        ok = controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 2);
+    } else {
+        // 仅支持分声道音量时，逐声道写入 1..channels_，避免只改左声道造成左右失衡
+        const uint32_t chCount = std::max<uint32_t>(1u, channels_);
+        bool allOk = true;
+        for (uint32_t ch = 1; ch <= chCount; ++ch) {
+            const uint16_t wValue = static_cast<uint16_t>((UAC_FU_VOLUME_CONTROL << 8) | (ch & 0xFFu));
+            if (!controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 2)) {
+                allOk = false;
+            }
+        }
+        ok = allOk;
+    }
+    if (!ok) return false;
     currentVolumeDbX256_.store(clamped, std::memory_order_release);
     return true;
 }
@@ -630,21 +650,36 @@ int32_t UsbDirectEngine::setHardwareMute(bool muted) {
     uint8_t payload[1]{ static_cast<uint8_t>(muted ? 1 : 0) };
     const uint16_t wIndex = static_cast<uint16_t>((static_cast<uint16_t>(activeFu_.unitId) << 8) | activeFu_.interfaceNumber);
     const uint8_t req = (activeFu_.uacVersion == 2) ? UAC2_CS_CUR : UAC1_SET_CUR;
-    const uint8_t ch = activeFu_.supportsMasterMute ? 0 : 1;
-    const uint16_t wValue = static_cast<uint16_t>((UAC_FU_MUTE_CONTROL << 8) | ch);
-    return controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 1) ? 0 : -1;
+    if (activeFu_.supportsMasterMute) {
+        const uint16_t wValue = static_cast<uint16_t>((UAC_FU_MUTE_CONTROL << 8) | 0u);
+        return controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 1) ? 0 : -1;
+    }
+    const uint32_t chCount = std::max<uint32_t>(1u, channels_);
+    bool allOk = true;
+    for (uint32_t ch = 1; ch <= chCount; ++ch) {
+        const uint16_t wValue = static_cast<uint16_t>((UAC_FU_MUTE_CONTROL << 8) | (ch & 0xFFu));
+        if (!controlTransfer(USB_REQ_TYPE_OUT_CLASS_IFACE, req, wValue, wIndex, payload, 1)) {
+            allOk = false;
+        }
+    }
+    return allOk ? 0 : -1;
 }
 
 int32_t UsbDirectEngine::start() {
 #if !UE_HAS_USBDEVFS
     return -1;
 #else
+    std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
     std::lock_guard<std::mutex> lock(apiMutex_);
     if (fd_ < 0) return static_cast<int32_t>(EngineStatus::ERR_DISCONNECTED);
     paused_.store(false, std::memory_order_release);
     if (running_.load(std::memory_order_acquire)) return 0;
+    if (ioThread_.joinable()) {
+        ioThread_.join();
+    }
 
     stopRequested_.store(false, std::memory_order_release);
+    flushRequested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     ioThread_ = std::thread(&UsbDirectEngine::ioThreadLoop, this);
     return 0;
@@ -657,7 +692,12 @@ int32_t UsbDirectEngine::pause() {
 }
 
 int32_t UsbDirectEngine::flush() {
-    ring_.clear();
+    // 禁止在 ioThreadLoop 运行时直接跨线程调用 ring_.clear()（会导致 SPSC 指针竞争与无符号下溢）。
+    if (running_.load(std::memory_order_acquire)) {
+        flushRequested_.store(true, std::memory_order_release);
+    } else {
+        ring_.clear();
+    }
     return 0;
 }
 
@@ -689,6 +729,7 @@ void UsbDirectEngine::convertSampleFormatLossless(
 
     const size_t inBytesPerSample = inputBitDepth_ / 8;
     const size_t outBytesPerSample = activeAlt_.subslotSize;
+    if (inBytesPerSample == 0 || outBytesPerSample == 0) return;
     if (inBytesPerSample == outBytesPerSample) {
         out.assign(src, src + srcBytes);
         return;
@@ -712,6 +753,17 @@ int32_t UsbDirectEngine::writeBytes(const uint8_t* data, int32_t numBytes) {
     convertSampleFormatLossless(data, static_cast<size_t>(numBytes), convertScratch_);
     if (convertScratch_.empty()) return numBytes;
 
+    // 帧对齐粒度：保证绝不会把单个 PCM 帧或 DoP 帧拆半写入环形缓冲导致声道错位/DoP 脱锁
+    const size_t outFrameAlign = std::max<size_t>(
+        1u,
+        static_cast<size_t>(channels_) * std::max<size_t>(1u, activeAlt_.subslotSize)
+    );
+    const size_t inFrameAlign = isDsd_
+        ? (dsdMode_ == DsdTransferMode::NATIVE_DSD
+            ? static_cast<size_t>(channels_) * 4u
+            : static_cast<size_t>(channels_) * 2u)
+        : static_cast<size_t>(channels_) * std::max<size_t>(1u, inputBitDepth_ / 8u);
+
     // 如环形缓冲暂时满，短睡等待 USB 等时线程消费（避免忙等烧电）
     size_t written = 0;
     int retries = 0;
@@ -719,7 +771,11 @@ int32_t UsbDirectEngine::writeBytes(const uint8_t* data, int32_t numBytes) {
         if (disconnected_.load(std::memory_order_acquire)) {
             return static_cast<int32_t>(EngineStatus::ERR_DISCONNECTED);
         }
-        const size_t n = ring_.write(convertScratch_.data() + written, convertScratch_.size() - written);
+        const size_t n = ring_.writeAligned(
+            convertScratch_.data() + written,
+            convertScratch_.size() - written,
+            outFrameAlign
+        );
         written += n;
         if (written < convertScratch_.size()) {
             if (++retries > 200) break; // ~200ms 超时防止死锁
@@ -727,10 +783,11 @@ int32_t UsbDirectEngine::writeBytes(const uint8_t* data, int32_t numBytes) {
         }
     }
 
-    // 按原始输入字节比例返回已消耗字节数
+    // 按对齐后的输入帧数精确返回已消耗字节数
     if (written == convertScratch_.size()) return numBytes;
-    const double ratio = static_cast<double>(written) / static_cast<double>(convertScratch_.size());
-    return static_cast<int32_t>(ratio * numBytes);
+    const size_t framesWritten = written / outFrameAlign;
+    const size_t consumed = framesWritten * inFrameAlign;
+    return static_cast<int32_t>(std::min<size_t>(consumed, static_cast<size_t>(numBytes)));
 }
 
 void UsbDirectEngine::ioThreadLoop() {
@@ -738,13 +795,25 @@ void UsbDirectEngine::ioThreadLoop() {
     // 提升等时传输线程优先级（熄屏/后台不被降调度），失败忽略
     setpriority(PRIO_PROCESS, 0, -16);
     const size_t packetsPerUrb = (packetsPerMs_ > 1) ? kPacketsPerUrbHs : kPacketsPerUrbFs;
-    const uint32_t bytesPerFrame = channels_ * activeAlt_.subslotSize;
+    const uint32_t bytesPerFrame = std::max<uint32_t>(1u, channels_ * activeAlt_.subslotSize);
     // USBDAC DacConfig.startThresholdMs 的等价保护：起播最初 400ms 为环形缓冲预填充期，
     // 此期间的静音 URB 不视为「总线上丢失音频帧」，避免首包必然欠载把 Verified 永久清掉。
     const int64_t primingDeadlineMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count() + 400;
     const size_t maxPkt = activeAlt_.epOutMaxPacketSize > 0 ? activeAlt_.epOutMaxPacketSize : 1024;
     const size_t urbDataCap = maxPkt * packetsPerUrb;
+    int dopSilenceToggle = 0;
+
+    auto fillSilence = [&](uint8_t* dst, size_t len) {
+        if (len == 0) return;
+        if (isDsd_ && dsdMode_ == DsdTransferMode::NATIVE_DSD) {
+            DsdPacker::fillDsdSilence(dst, len);
+        } else if (isDsd_ && dsdMode_ == DsdTransferMode::DOP) {
+            DsdPacker::fillDoPSilence(dst, len, channels_, activeAlt_.subslotSize, dopSilenceToggle);
+        } else {
+            std::memset(dst, 0, len);
+        }
+    };
 
     struct UrbSlot {
         std::vector<uint8_t> urbStorage;
@@ -757,6 +826,9 @@ void UsbDirectEngine::ioThreadLoop() {
                                  packetsPerUrb * sizeof(struct usbdevfs_iso_packet_desc);
 
     auto fillAndSubmitOut = [&](UrbSlot& slot) -> bool {
+        if (flushRequested_.exchange(false, std::memory_order_acq_rel)) {
+            ring_.discardAllConsumer();
+        }
         auto* urb = reinterpret_cast<struct usbdevfs_urb*>(slot.urbStorage.data());
         std::memset(urb, 0, urbStructSize);
         urb->type = USBDEVFS_URB_TYPE_ISO;
@@ -781,13 +853,12 @@ void UsbDirectEngine::ioThreadLoop() {
             urb->iso_frame_desc[i].length = static_cast<unsigned int>(pktBytes);
 
             if (paused_.load(std::memory_order_acquire)) {
-                if (isDsd_ && dsdMode_ == DsdTransferMode::NATIVE_DSD) {
-                    DsdPacker::fillDsdSilence(slot.data.data() + totalBytes, pktBytes);
-                } else {
-                    std::memset(slot.data.data() + totalBytes, 0, pktBytes);
-                }
+                fillSilence(slot.data.data() + totalBytes, pktBytes);
             } else {
-                const size_t got = ring_.read(slot.data.data() + totalBytes, pktBytes);
+                // 只读取整帧，避免半帧错位
+                const size_t availAligned = (ring_.availableRead() / bytesPerFrame) * bytesPerFrame;
+                const size_t toRead = std::min(pktBytes, availAligned);
+                const size_t got = toRead > 0 ? ring_.read(slot.data.data() + totalBytes, toRead) : 0;
                 if (got > 0) {
                     // USBDAC payload_audit_latch：只有真实（非全零静音）音频载荷上总线才算已审计
                     const uint8_t* payload = slot.data.data() + totalBytes;
@@ -799,6 +870,11 @@ void UsbDirectEngine::ioThreadLoop() {
                         payloadAudited_.store(true, std::memory_order_release);
                         payloadBytes_.fetch_add(static_cast<uint64_t>(got), std::memory_order_relaxed);
                     }
+                    // 同步 DoP 静音切换相位，防止真实帧切静音帧时标记连发两次同值
+                    if (isDsd_ && dsdMode_ == DsdTransferMode::DOP && got >= activeAlt_.subslotSize) {
+                        const uint8_t lastMarker = payload[got - 1];
+                        dopSilenceToggle = (lastMarker == 0x05) ? 1 : 0;
+                    }
                 }
                 if (got < pktBytes) {
                     // 欠载时补静音帧避免重复旧样本爆音；USBDAC: LOST_FRAMES 锁存，整条流不再标 Verified
@@ -807,14 +883,10 @@ void UsbDirectEngine::ioThreadLoop() {
                     const bool priming = nowMs < primingDeadlineMs;
                     if (!priming) {
                         underrunCount_.fetch_add(1, std::memory_order_relaxed);
-                        lostFrameCount_.fetch_add(static_cast<uint64_t>((pktBytes - got) / std::max<size_t>(1, bytesPerFrame)), std::memory_order_relaxed);
+                        lostFrameCount_.fetch_add(static_cast<uint64_t>((pktBytes - got) / bytesPerFrame), std::memory_order_relaxed);
                         lostFramesLatched_.store(true, std::memory_order_release);
                     }
-                    if (isDsd_ && dsdMode_ == DsdTransferMode::NATIVE_DSD) {
-                        DsdPacker::fillDsdSilence(slot.data.data() + totalBytes + got, pktBytes - got);
-                    } else {
-                        std::memset(slot.data.data() + totalBytes + got, 0, pktBytes - got);
-                    }
+                    fillSilence(slot.data.data() + totalBytes + got, pktBytes - got);
                 }
             }
             totalBytes += pktBytes;
@@ -824,7 +896,7 @@ void UsbDirectEngine::ioThreadLoop() {
         if (ioctl(fd_, USBDEVFS_SUBMITURB, urb) < 0) {
             transferErrors_.fetch_add(1, std::memory_order_relaxed);
             lostFramesLatched_.store(true, std::memory_order_release);
-            if (errno == ENODEV || errno == ESHUTDOWN) {
+            if (errno == ENODEV || errno == ESHUTDOWN || errno == EBADF) {
                 notifyDisconnected(errno);
             }
             return false;
@@ -888,6 +960,7 @@ void UsbDirectEngine::ioThreadLoop() {
 
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !disconnected_.load(std::memory_order_acquire)) {
+        pfd.revents = 0;
         const int pr = poll(&pfd, 1, 50);
         if (pr < 0) {
             if (errno == EINTR) continue;
@@ -895,14 +968,31 @@ void UsbDirectEngine::ioThreadLoop() {
             break;
         }
         if (pr == 0) continue;
+        // 热拔出时内核立即上报 POLLERR / POLLHUP / POLLNVAL；不检查会导致 100% CPU 死循环
+        if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            notifyDisconnected(ENODEV);
+            break;
+        }
 
         struct usbdevfs_urb* reaped = nullptr;
-        while (ioctl(fd_, USBDEVFS_REAPURBNDELAY, &reaped) == 0 && reaped) {
+        bool fatalError = false;
+        while (true) {
+            const int rc = ioctl(fd_, USBDEVFS_REAPURBNDELAY, &reaped);
+            if (rc < 0) {
+                if (errno == EAGAIN) break;
+                if (errno == ENODEV || errno == ESHUTDOWN || errno == EBADF) {
+                    notifyDisconnected(errno);
+                    fatalError = true;
+                }
+                break;
+            }
+            if (!reaped) break;
             auto* slot = static_cast<UrbSlot*>(reaped->usercontext);
             if (slot) slot->inFlight = false;
 
             if (reaped->status == -ENODEV || reaped->status == -ESHUTDOWN) {
                 notifyDisconnected(-reaped->status);
+                fatalError = true;
                 break;
             }
             if (reaped->status != 0) {
@@ -912,8 +1002,9 @@ void UsbDirectEngine::ioThreadLoop() {
 
             if (hasFb && slot == &fbSlot) {
                 // 解析异步反馈值并做 ±2% 合法性钳位（防异常 DAC 噪声包拉飞时钟）
+                const int pktStatus = reaped->iso_frame_desc[0].status;
                 const uint32_t actLen = reaped->iso_frame_desc[0].actual_length;
-                if (reaped->status == 0 && actLen >= 3) {
+                if (reaped->status == 0 && pktStatus == 0 && actLen >= 3) {
                     double fbRate = 0.0;
                     if (actLen >= 4 && activeAlt_.uacVersion == 2) {
                         // UAC2 HS 16.16 fixed point (samples per microframe)
@@ -936,16 +1027,43 @@ void UsbDirectEngine::ioThreadLoop() {
                             std::memory_order_release);
                     }
                 }
-                if (!stopRequested_.load(std::memory_order_acquire)) {
+                if (!stopRequested_.load(std::memory_order_acquire) &&
+                    !disconnected_.load(std::memory_order_acquire)) {
                     submitFb();
                 }
-            } else if (slot && !stopRequested_.load(std::memory_order_acquire)) {
-                fillAndSubmitOut(*slot);
+            } else if (slot) {
+                // 检查每个等时子包的完成状态（Linux usbdevfs 中 URB 总 status 可能为 0，单包错误在 iso_frame_desc[i].status）
+                const int pktCount = std::max(0, reaped->number_of_packets);
+                for (int i = 0; i < pktCount; ++i) {
+                    const int st = reaped->iso_frame_desc[i].status;
+                    if (st == -ENODEV || st == -ESHUTDOWN) {
+                        notifyDisconnected(-st);
+                        fatalError = true;
+                        break;
+                    }
+                    if (st != 0) {
+                        transferErrors_.fetch_add(1, std::memory_order_relaxed);
+                        lostFramesLatched_.store(true, std::memory_order_release);
+                    }
+                }
+                if (!fatalError &&
+                    !stopRequested_.load(std::memory_order_acquire) &&
+                    !disconnected_.load(std::memory_order_acquire)) {
+                    fillAndSubmitOut(*slot);
+                }
             }
         }
+        if (fatalError) break;
     }
 
-    // 停止前丢弃并回收全部在途 URB，防止内存悬挂或设备残留占用
+    // 停止前丢弃并彻底回收全部在途 URB，防止栈/vector 释放后内核仍向旧缓冲区 DMA
+    auto countInFlight = [&]() -> int {
+        int n = (hasFb && fbSlot.inFlight) ? 1 : 0;
+        for (const auto& s : outSlots) {
+            if (s.inFlight) ++n;
+        }
+        return n;
+    };
     for (auto& s : outSlots) {
         if (s.inFlight) {
             ioctl(fd_, USBDEVFS_DISCARDURB, reinterpret_cast<struct usbdevfs_urb*>(s.urbStorage.data()));
@@ -954,24 +1072,49 @@ void UsbDirectEngine::ioThreadLoop() {
     if (hasFb && fbSlot.inFlight) {
         ioctl(fd_, USBDEVFS_DISCARDURB, reinterpret_cast<struct usbdevfs_urb*>(fbSlot.urbStorage.data()));
     }
-    for (int i = 0; i < 16; ++i) {
+    for (int attempt = 0; attempt < 15 && countInFlight() > 0; ++attempt) {
         struct usbdevfs_urb* reaped = nullptr;
-        if (ioctl(fd_, USBDEVFS_REAPURBNDELAY, &reaped) < 0) break;
+        bool devGone = false;
+        while (true) {
+            const int rc = ioctl(fd_, USBDEVFS_REAPURBNDELAY, &reaped);
+            if (rc == 0 && reaped) {
+                auto* slot = static_cast<UrbSlot*>(reaped->usercontext);
+                if (slot) slot->inFlight = false;
+                continue;
+            }
+            if (errno == ENODEV || errno == ESHUTDOWN || errno == EBADF) {
+                devGone = true;
+            }
+            break;
+        }
+        if (devGone || countInFlight() == 0) break;
+        struct pollfd dpfd{};
+        dpfd.fd = fd_;
+        dpfd.events = POLLOUT;
+        poll(&dpfd, 1, 15);
     }
 #endif
     running_.store(false, std::memory_order_release);
 }
 
 void UsbDirectEngine::close() {
+    std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
     stopRequested_.store(true, std::memory_order_release);
+    std::thread toJoin;
     if (ioThread_.joinable()) {
-        ioThread_.join();
+        toJoin = std::move(ioThread_);
+    }
+    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
+        toJoin.join();
+    } else if (toJoin.joinable()) {
+        toJoin.detach();
     }
 
     std::lock_guard<std::mutex> lock(apiMutex_);
     releaseClaimedLocked();
     running_.store(false, std::memory_order_release);
     paused_.store(false, std::memory_order_release);
+    flushRequested_.store(false, std::memory_order_release);
     hasActiveFu_ = false;
     hwVolSupported_ = false;
     hwMuteSupported_ = false;

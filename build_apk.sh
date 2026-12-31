@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# DuPlayer v3.32 一键构建（在带 Android SDK 的 Linux / macOS 上执行）
+# DuPlayer v3.43 一键构建（在带 Android SDK 的 Linux / macOS 上执行）
 #
 #   ./build_apk.sh
 #
 # 需要：JDK 17、Android SDK（platforms;android-36、build-tools;35.0.0、ndk;25.2.9519653、cmake;3.22.1）、
 #       local.properties 里的 sdk.dir（或 ANDROID_HOME / ANDROID_SDK_ROOT）。
-# 产物：./DuPlayer-v3.42-arm64.apk（已使用工程内 keystore/duplayer-release.jks 自动签名）
+# 签名：通过环境变量 DUPLAYER_STORE_FILE / DUPLAYER_STORE_PASSWORD / DUPLAYER_KEY_ALIAS / DUPLAYER_KEY_PASSWORD
+#       或本地未入库的 Android/LumenPlayer/keystore.properties 提供；未配置时产出未签名 release APK。
+# 产物：./DuPlayer-v3.43-Release.apk
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -61,9 +63,12 @@ chmod +x ./gradlew
 ./gradlew assembleRelease --no-daemon "${GRADLE_ARGS[@]}"
 
 APK="app/build/outputs/apk/release/app-release.apk"
+if [[ ! -f "$APK" ]]; then
+  APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+fi
 [[ -f "$APK" ]] || { echo "未找到构建产物 $APK" >&2; exit 1; }
 
-OUT="$HERE/DuPlayer-v3.42-arm64.apk"
+OUT="$HERE/DuPlayer-v3.43-Release.apk"
 cp "$APK" "$OUT"
 echo "已生成：$OUT"
-echo "签名：工程内 keystore/duplayer-release.jks（与 v3.29~v3.32 同证书，可直接覆盖安装；更早版本不含该证书，需先卸载旧版）。"
+echo "若需覆盖安装旧版，请使用原有发布签名密钥配置 DUPLAYER_STORE_FILE 等环境变量或 keystore.properties 后构建。"

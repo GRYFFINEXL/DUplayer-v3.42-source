@@ -247,27 +247,44 @@ class UsbExclusiveController(private val appContext: Context) {
         runCatching { appContext.stopService(Intent(appContext, UsbExclusivePlaybackService::class.java)) }
     }
 
-    /** 退出 App（finish）时调用：同步释放独占、恢复系统路由并停止服务。 */
+    /** 退出 App（finish）时调用：异步释放独占、归还 DAC、恢复系统路由并停止服务，不阻塞主线程也不清空用户开关偏好。 */
     fun shutdown() {
-        prefs.isExclusiveEnabled = false
+        val savedEnabled = prefs.isExclusiveEnabled
         val eng = engine
-        if (eng != null) {
-            runBlocking {
-                withTimeoutOrNull(1200L) {
-                    runCatching { eng.releaseExclusiveSession(reason = "退出 App", keepEnabledFlag = false) }
-                }
-            }
-            runCatching { eng.shutdown() }
-        }
-        stopServiceAndUnbind()
+        val wasBound = bound
+        uiCollectJob?.cancel()
+        uiCollectJob = null
+        bound = false
+        binding = false
+        engine = null
         scope.cancel()
         _uiState.value = UsbExclusiveUiState(
-            enabled = false,
+            enabled = savedEnabled,
             routePreference = prefs.routePreference,
             dsdModePreference = prefs.dsdModePreference,
             sampleRateOverride = prefs.sampleRateOverride
         )
-        BitPerfectLogger.i("宿主已退出：USB 独占资源与前台服务已全部释放")
+        if (eng == null) {
+            if (wasBound) runCatching { appContext.unbindService(connection) }
+            runCatching { appContext.stopService(Intent(appContext, UsbExclusivePlaybackService::class.java)) }
+            BitPerfectLogger.i("宿主已退出：USB 独占服务已停止")
+            return
+        }
+        // 在后台线程执行挂起释放，绝不在 Activity.onDestroy() 主线程 runBlocking 造成 ANR
+        Thread({
+            try {
+                runBlocking {
+                    withTimeoutOrNull(1200L) {
+                        runCatching { eng.releaseExclusiveSession(reason = "退出 App", keepEnabledFlag = true) }
+                    }
+                }
+                runCatching { eng.shutdown() }
+            } finally {
+                if (wasBound) runCatching { appContext.unbindService(connection) }
+                runCatching { appContext.stopService(Intent(appContext, UsbExclusivePlaybackService::class.java)) }
+                BitPerfectLogger.i("宿主已退出：USB 独占资源与前台服务已全部释放")
+            }
+        }, "du-usb-shutdown").start()
     }
 
     fun clearError() {

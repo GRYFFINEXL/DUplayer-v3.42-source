@@ -32,9 +32,9 @@ internal object YtDlpPackaging {
         .firstOrNull { it.size == 2 && it[1].removePrefix("*") == name }
         ?.get(0)
 
-    /** 从 PyPI requires_dist 中读取该 yt-dlp 版本锁定的 EJS 版本。 */
+    /** 从 PyPI requires_dist 中读取该 yt-dlp 版本锁定的 EJS 版本（兼容 == / ~= / >= PEP 508 约束）。 */
     fun requiredEjs(requiresDist: List<String>): String? = requiresDist.firstNotNullOfOrNull {
-        Regex("""^yt-dlp-ejs\s*==\s*([0-9][0-9A-Za-z.]*)""").find(it)?.groupValues?.get(1)
+        Regex("""^yt-dlp-ejs\s*(?:==|~=|>=)\s*([0-9][0-9A-Za-z._-]*)""").find(it.trim())?.groupValues?.get(1)
     }
 
     /** yt-dlp wheel + 版本匹配的 EJS wheel → 可直接执行的 zipapp。 */

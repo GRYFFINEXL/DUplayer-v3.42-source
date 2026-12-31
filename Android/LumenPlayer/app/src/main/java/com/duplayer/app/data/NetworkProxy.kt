@@ -68,19 +68,24 @@ object NetworkProxy {
                 // 否则密码含 @ : # 时会把 host 切断（旧实现原样拼，鉴权代理直接连不上）。
                 "${encodeUserInfo(user)}:${encodeUserInfo(p)}@"
             } else ""
-            return "$ytScheme://$auth$host:$port"
+            return "$ytScheme://$auth${formatHost(host)}:$port"
         }
 
         /** 脱敏显示（隐藏密码）。 */
         fun maskedUrl(): String {
             val auth = if (!user.isNullOrEmpty()) "$user:***@" else ""
-            return "$scheme://$auth$host:$port"
+            return "$scheme://$auth${formatHost(host)}:$port"
         }
 
         fun toJavaProxy(): Proxy {
             val type = if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP
-            return Proxy(type, InetSocketAddress.createUnresolved(host, port))
+            return Proxy(type, InetSocketAddress.createUnresolved(host.removePrefix("[").removeSuffix("]"), port))
         }
+    }
+
+    internal fun formatHost(host: String): String {
+        val clean = host.trim().removePrefix("[").removeSuffix("]")
+        return if (clean.contains(':')) "[$clean]" else clean
     }
 
     @Volatile private var cachedConfig: Config? = null
@@ -154,7 +159,7 @@ object NetworkProxy {
         val auth = if (!parsed.user.isNullOrEmpty()) {
             "${encodeUserInfo(parsed.user)}:${encodeUserInfo(parsed.pass.orEmpty())}@"
         } else ""
-        return "${parsed.scheme}://$auth${parsed.host}:${parsed.port}"
+        return "${parsed.scheme}://$auth${formatHost(parsed.host)}:${parsed.port}"
     }
 
     fun parseProxyUrl(raw: String?): ParsedProxy? {
@@ -165,7 +170,7 @@ object NetworkProxy {
             val uri = URI(withScheme)
             val scheme = (uri.scheme ?: return null).lowercase()
             if (scheme !in setOf("http", "https", "socks5", "socks5h", "socks4", "socks4a")) return null
-            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            val host = uri.host?.trim()?.removePrefix("[")?.removeSuffix("]")?.takeIf { it.isNotBlank() } ?: return null
             val port = uri.port
             if (port !in 1..65535) return null
             val userInfo = uri.rawUserInfo
@@ -207,14 +212,14 @@ object NetworkProxy {
                         val host = hp.host?.trim().orEmpty().removePrefix("[").removeSuffix("]")
                         val port = hp.port
                         if (host.isNotEmpty() && port in 1..65535) {
-                            return ParsedProxy("http://$host:$port", "http", host, port)
+                            return ParsedProxy("http://${formatHost(host)}:$port", "http", host, port)
                         }
                     }
                     val info = cm.defaultProxy
-                    val host = info?.host?.trim()
+                    val host = info?.host?.trim()?.removePrefix("[")?.removeSuffix("]")
                     val port = info?.port ?: -1
                     if (!host.isNullOrEmpty() && port in 1..65535) {
-                        return ParsedProxy("http://$host:$port", "http", host, port)
+                        return ParsedProxy("http://${formatHost(host)}:$port", "http", host, port)
                     }
                 }
             }
@@ -226,10 +231,10 @@ object NetworkProxy {
             Triple("socksProxyHost", "socksProxyPort", "socks5")
         )
         for ((hk, pk, scheme) in sysCandidates) {
-            val h = System.getProperty(hk)?.trim()
+            val h = System.getProperty(hk)?.trim()?.removePrefix("[")?.removeSuffix("]")
             val p = System.getProperty(pk)?.trim()?.toIntOrNull()
             if (!h.isNullOrEmpty() && p != null && p in 1..65535) {
-                return ParsedProxy("$scheme://$h:$p", scheme, h, p)
+                return ParsedProxy("$scheme://${formatHost(h)}:$p", scheme, h, p)
             }
         }
         // 3) Environment variables
@@ -398,13 +403,18 @@ object NetworkProxy {
         }
         val u = proxy.user
         val p = proxy.pass.orEmpty().toCharArray()
+        val expectedHost = proxy.host.removePrefix("[").removeSuffix("]")
+        val expectedPort = proxy.port
         runCatching {
             Authenticator.setDefault(object : Authenticator() {
                 override fun getPasswordAuthentication(): PasswordAuthentication? {
-                    if (requestorType == RequestorType.PROXY) {
-                        return PasswordAuthentication(u, p)
+                    if (requestorType != RequestorType.PROXY) return null
+                    if (requestingPort > 0 && requestingPort != expectedPort) return null
+                    val reqHost = requestingHost?.removePrefix("[")?.removeSuffix("]")
+                    if (!reqHost.isNullOrBlank() && !reqHost.equals(expectedHost, ignoreCase = true)) {
+                        return null
                     }
-                    return null
+                    return PasswordAuthentication(u, p)
                 }
             })
         }
@@ -434,24 +444,30 @@ object NetworkProxy {
 
     fun statusJson(ctx: Context): JSONObject {
         val cfg = loadConfig(ctx)
+        val parsedCustom = parseProxyUrl(cfg.customUrl)
         val sys = detectSystemProxy(ctx)
         val effectiveArg = try { activeProxyArg(ctx) } catch (_: Throwable) { null }
         val eff = effectiveArg?.let { parseProxyUrl(it) }
         val selected = validSelectedPath(ctx, cfg)
+        val cookieSites = org.json.JSONArray().apply {
+            CookieVault.configuredSites(ctx).forEach { put(it) }
+        }
         return JSONObject()
             .put("ok", true)
             .put("mode", cfg.mode)
-            .put("custom_url", cfg.customUrl)
+            .put("custom_url", parsedCustom?.maskedUrl() ?: cfg.customUrl)
+            .put("custom_has_auth", !parsedCustom?.user.isNullOrEmpty())
             .put("force_ipv4", cfg.forceIpv4)
             .put("auto_update", cfg.autoUpdate)
             .put("system_proxy", sys?.maskedUrl() ?: "")
             .put("effective_proxy", eff?.maskedUrl() ?: "")
-            .put("ytdlp_proxy", effectiveArg ?: "")
+            .put("ytdlp_proxy", eff?.maskedUrl() ?: "")
             .put("path_mode", (selected?.mode ?: proxyMode(ctx)).name)
             .put("vpn_active", runCatching { ManifestBridge.AndroidTunDetector(ctx).vpnActive() }.getOrDefault(false))
             .put("selected_path", selected?.masked ?: "")
             .put("yt_dlp_version", YtDlpEngine.installedVersion(ctx))
             .put("cookies_disclosure", CookieVault.DISCLOSURE)
+            .put("cookies_sites", cookieSites)
             .put("bilibili", BiliAuth.statusJson(ctx))
     }
 

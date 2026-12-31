@@ -155,6 +155,20 @@
               <button type="button" id="biliLogoutBtn" hidden>退出登录</button>
             </div>
           </div>
+          <div class="proxy-row proxy-bili-row" id="cookieVaultRow">
+            <span class="proxy-bili-title">站点 Cookies</span>
+            <select id="cookieSiteSelect" aria-label="选择 Cookies 站点">
+              <option value="youtube.com">YouTube</option>
+              <option value="x.com">X / Twitter</option>
+              <option value="instagram.com">Instagram</option>
+            </select>
+            <input id="cookieValueInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="可选：粘贴你本人账号的 Cookie 头（本机 Keystore 加密）">
+            <div class="proxy-btns">
+              <button type="button" id="cookieSaveBtn">保存</button>
+              <button type="button" id="cookieClearBtn">清除</button>
+            </div>
+          </div>
+          <div class="proxy-meta" id="cookieVaultMeta">可选本机加密凭证，仅用于访问你本人有权访问的内容，可随时清除</div>
           <div class="proxy-meta proxy-test-report" id="proxyTestReport" hidden></div>
         </div>
       </section>

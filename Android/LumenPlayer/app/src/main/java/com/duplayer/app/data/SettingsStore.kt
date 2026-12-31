@@ -209,14 +209,69 @@ class SettingsStore(private val context: Context) {
     fun isDisclaimerAccepted(): Boolean = prefs.getBoolean("disclaimer_accepted", false)
     fun acceptDisclaimer() = prefs.edit().putBoolean("disclaimer_accepted", true).apply()
 
-    // ---- 播放进度记忆 ----
-    fun getPosition(id: Long): Long = prefs.getLong("pos_$id", 0)
+    // ---- 播放进度记忆（保留 pos_$id 兼容旧版，同时按媒体类型隔离避免音视频 ID 碰撞） ----
+    fun getPosition(id: Long): Long = prefs.getLong("pos_$id", 0L)
     fun setPosition(id: Long, pos: Long) = prefs.edit().putLong("pos_$id", pos).apply()
     fun clearPosition(id: Long) = prefs.edit().remove("pos_$id").apply()
+
+    fun getPosition(item: MediaItem): Long {
+        val typedKey = "pos_${item.type.name}_${item.id}"
+        if (prefs.contains(typedKey)) return prefs.getLong(typedKey, 0L)
+        return prefs.getLong("pos_${item.id}", 0L)
+    }
+
+    fun setPosition(item: MediaItem, pos: Long) {
+        if (item.id < 0L) return // 临时外部 intent ID 不落盘，避免孤儿键堆积
+        prefs.edit()
+            .putLong("pos_${item.type.name}_${item.id}", pos)
+            .putLong("pos_${item.id}", pos)
+            .apply()
+    }
+
+    fun clearPosition(item: MediaItem) {
+        prefs.edit()
+            .remove("pos_${item.type.name}_${item.id}")
+            .remove("pos_${item.id}")
+            .apply()
+    }
+
     fun clearAllPositions() {
         val e = prefs.edit()
         prefs.all.keys.filter { it.startsWith("pos_") }.forEach { e.remove(it) }
         e.apply()
+    }
+
+    // ---- 首页浏览位置持久化（索引 + 像素偏移 + 分类/目录/排版/媒体标识） ----
+    data class SavedHomePosition(
+        val layoutOrdinal: Int = 0,
+        val index: Int = 0,
+        val offset: Int = 0,
+        val tab: Int = 0,
+        val folder: String? = null,
+        val mediaKey: String = ""
+    )
+
+    fun saveHomePosition(pos: SavedHomePosition) {
+        prefs.edit()
+            .putInt("home_pos_layout", pos.layoutOrdinal)
+            .putInt("home_pos_index_${pos.layoutOrdinal}", pos.index.coerceAtLeast(0))
+            .putInt("home_pos_offset_${pos.layoutOrdinal}", pos.offset.coerceAtLeast(0))
+            .putInt("home_pos_tab", pos.tab.coerceIn(0, 2))
+            .putString("home_pos_folder", pos.folder ?: "")
+            .putString("home_pos_media_${pos.layoutOrdinal}", pos.mediaKey)
+            .apply()
+    }
+
+    fun loadHomePosition(layoutOrdinal: Int = prefs.getInt("home_pos_layout", 0)): SavedHomePosition {
+        val folder = prefs.getString("home_pos_folder", "")?.ifBlank { null }
+        return SavedHomePosition(
+            layoutOrdinal = layoutOrdinal,
+            index = prefs.getInt("home_pos_index_$layoutOrdinal", 0).coerceAtLeast(0),
+            offset = prefs.getInt("home_pos_offset_$layoutOrdinal", 0).coerceAtLeast(0),
+            tab = prefs.getInt("home_pos_tab", _state.value.defaultTab).coerceIn(0, 2),
+            folder = folder,
+            mediaKey = prefs.getString("home_pos_media_$layoutOrdinal", "") ?: ""
+        )
     }
 
     // ---- 音频自定义封面 ----

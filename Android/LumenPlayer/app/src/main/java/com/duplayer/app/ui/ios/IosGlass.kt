@@ -68,14 +68,13 @@ val LocalIosGlass = compositionLocalOf { IosGlassState() }
 /** 在 iOS 界面根节点调用一次，把 DataStore 的开关/通透度广播给整棵子树。 */
 @Composable
 fun ProvideIosGlass(content: @Composable () -> Unit) {
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg by store.config.collectAsState(initial = GlassConfig())
+    val cfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+    val tier = com.duplayer.app.ui.glass.LocalGlassTier.current
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { GlassBackdrop(layer) }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalGlassBackdrop provides backdrop,
-        LocalIosGlass provides IosGlassState(cfg, GlassCapabilities.current),
+        LocalIosGlass provides IosGlassState(cfg, tier),
         content = content
     )
 }
@@ -262,19 +261,29 @@ fun IosGlassBox(
     val backdrop = LocalIosSurfaceBackdrop.current
     val rounded = shape as? androidx.compose.foundation.shape.CornerBasedShape
     val glass = com.duplayer.app.ui.liquidglass.LocalLiquidGlassEnabled.current
-    val surface = if (backdrop != null && rounded != null) {
+    val surface = if (glass && backdrop != null && rounded != null && GlassCapabilities.canRefract(st.tier)) {
         Modifier.liquidSurface(backdrop, rounded, tint = tint, tintAlpha = 0.05f * s,
             veil = if (role == IosGlassRole.Capsule) 0.16f else 0.06f).clip(shape)
-    } else {
-        // 无采样源（视频上方、面板内部、玻璃关闭）：深色半透明，保证文字可读
+    } else if (st.liquid && st.tier == com.duplayer.app.ui.glass.GlassTier.BLUR) {
+        // Android 12 (API 31-32) 安全降级：半透明材质底 + 镜面描边，不触发 AGSL lens
         Modifier.clip(shape).background(
-            IosSecondaryGroupedBackground.copy(alpha = if (glass) 0.55f else 0.78f)
+            IosSecondaryGroupedBackground.copy(alpha = 0.64f)
+        )
+    } else {
+        // 无采样源（视频上方、面板内部、玻璃关闭）：恢复原生不透明/深色半透明底，保证文字可读
+        Modifier.clip(shape).background(
+            IosSecondaryGroupedBackground.copy(alpha = if (st.liquid) 0.60f else 0.88f)
         )
     }
     Box(
         modifier
             .then(surface)
-            .border(1.dp, iosSpecularRim(s.coerceIn(0f, 1f), alphaScale, tint), shape)
+            .border(
+                1.dp,
+                if (st.liquid) iosSpecularRim(s.coerceIn(0f, 1f), alphaScale, tint)
+                else Brush.linearGradient(listOf(IosSeparator.copy(0.28f), IosSeparator.copy(0.18f))),
+                shape
+            )
             .liquidTouch(touch, enabled = st.liquid)
     ) {
         content()

@@ -79,7 +79,8 @@ class ResamplingPcmSource(
             val bb = b
             if (aa == null || bb == null) { eos = true; break }
             for (c in 0 until channels) {
-                val v = (aa[c] + (bb[c] - aa[c]) * pos).toInt()
+                val interpolated = aa[c].toDouble() + (bb[c].toDouble() - aa[c].toDouble()) * pos
+                val v = interpolated.coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()).toInt()
                 writeSample(buffer, offset + written * outFrameBytes + c * outBps, v, outBps)
             }
             written++

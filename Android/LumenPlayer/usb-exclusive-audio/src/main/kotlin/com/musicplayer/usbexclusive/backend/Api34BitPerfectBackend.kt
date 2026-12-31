@@ -42,7 +42,9 @@ class Api34BitPerfectBackend(
     override var onDisconnected: ((reason: String) -> Unit)? = null
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val listenerExecutor = Executors.newSingleThreadExecutor()
+    private val listenerExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "api34-mixer-listener").apply { isDaemon = true }
+    }
     private val audioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -102,27 +104,35 @@ class Api34BitPerfectBackend(
             )
         }
 
-        // Step 2: 选择与歌曲原生采样率/位深完全匹配的 BIT_PERFECT 配置
+        // Step 2: 选择与歌曲原生采样率/位深/声道严格匹配的 BIT_PERFECT 配置（绝不接受更窄位深或声道不匹配）
         val targetRate = if (spec.isDsd) spec.dopCarrierSampleRate() else spec.sampleRate
         val targetMask = AudioTrackHiResBackend.toChannelOutMask(spec.channelCount)
-        val preferredEncoding = when {
-            spec.isDsd -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-            spec.bitDepth == 16 -> AudioFormat.ENCODING_PCM_16BIT
-            spec.bitDepth == 24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-            else -> AudioFormat.ENCODING_PCM_32BIT
+        val acceptableEncodings = when {
+            spec.isDsd -> listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT)
+            spec.bitDepth == 16 -> listOf(
+                AudioFormat.ENCODING_PCM_16BIT,
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT
+            )
+            spec.bitDepth == 24 -> listOf(
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT
+            )
+            else -> listOf(AudioFormat.ENCODING_PCM_32BIT)
         }
 
-        val matched = bitPerfectOptions.firstOrNull {
-            it.format.sampleRate == targetRate &&
-                it.format.encoding == preferredEncoding &&
-                (it.format.channelMask == targetMask || it.format.channelMask == AudioFormat.CHANNEL_OUT_STEREO)
-        } ?: bitPerfectOptions.firstOrNull {
-            it.format.sampleRate == targetRate
+        val rateAndMaskOptions = bitPerfectOptions.filter {
+            it.format.sampleRate == targetRate && it.format.channelMask == targetMask
+        }
+        val matched = acceptableEncodings.firstNotNullOfOrNull { enc ->
+            rateAndMaskOptions.firstOrNull { it.format.encoding == enc }
         } ?: throw ExclusiveAudioException(
             ExclusiveErrorCode.UNSUPPORTED_SAMPLE_RATE,
-            "官方 BIT_PERFECT 候选列表不包含原生采样率 ${targetRate}Hz（可选：${
-                bitPerfectOptions.map { it.format.sampleRate }.distinct().sorted().joinToString()
-            } Hz）"
+            "官方 BIT_PERFECT 候选列表不包含与原生规格(${targetRate}Hz/${spec.bitDepth}bit/${spec.channelCount}ch)无损匹配的配置（可选：${
+                bitPerfectOptions.joinToString {
+                    "${it.format.sampleRate}Hz/${AudioTrackHiResBackend.encodingName(it.format.encoding)}"
+                }
+            }）"
         )
 
         // Step 3: REQUEST — 请求系统绑定首选位完美混音器属性
@@ -140,11 +150,13 @@ class Api34BitPerfectBackend(
             )
         }
 
-        // Step 4: VERIFY — 回读校验实际生效属性
+        // Step 4: VERIFY — 回读校验实际生效属性（采样率、编码位深与声道掩码必须一致）
         val verified = audioManager.getPreferredMixerAttributes(audioAttributes, usbDeviceInfo)
         val isVerifiedBitPerfect = verified != null &&
             verified.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-            verified.format.sampleRate == matched.format.sampleRate
+            verified.format.sampleRate == matched.format.sampleRate &&
+            verified.format.encoding == matched.format.encoding &&
+            verified.format.channelMask == matched.format.channelMask
 
         if (!isVerifiedBitPerfect) {
             runCatching { audioManager.clearPreferredMixerAttributes(audioAttributes, usbDeviceInfo) }
@@ -157,11 +169,12 @@ class Api34BitPerfectBackend(
 
         appliedMixerAttrs = verified
 
-        // Step 5: 创建对应原生规格 AudioTrack 绑定 USB DAC
+        // Step 5: 创建与 verified.format.encoding 完全一致的 AudioTrack 绑定 USB DAC，防止 DoP/PCM 落入混音器
         val trackBackend = AudioTrackHiResBackend(
             targetDevice = usbDeviceInfo,
             overrideTier = RouteTier.API34_BIT_PERFECT,
-            bitPerfectConfirmed = true
+            bitPerfectConfirmed = true,
+            forcedEncoding = verified.format.encoding
         )
         trackBackend.onDisconnected = { reason -> onDisconnected?.invoke(reason) }
 

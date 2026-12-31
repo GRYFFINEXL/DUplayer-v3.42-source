@@ -39,8 +39,13 @@ object LumenExtractors {
     @Volatile var appContext: Context? = null
     @Volatile var siteProvider: (String) -> Boolean = { false }
 
-    class ExtractException(val code: String, message: String, val hint: String, val status: Int = 400) :
-        Exception(message)
+    class ExtractException(
+        val code: String,
+        message: String,
+        val hint: String,
+        val status: Int = 400,
+        val rawDetail: String = ""
+    ) : Exception(message)
 
     data class Candidate(
         val url: String,
@@ -144,13 +149,21 @@ object LumenExtractors {
     private fun completeAndMerge(
         result: Result, url: String, host: String, part: Int?
     ): Result {
+        // 官方嵌入回退（如抖音 embed）不进入视频/图文合并，避免被空清单覆写
+        if (result.kind == "embed" && !result.embedUrl.isNullOrBlank()) return result
         val ctx = appContext ?: return result
         val extras = ArrayList<Pair<String, Result?>>()
         val h = host.lowercase()
         try {
             when {
-                YtDlpEngine.isInstagramHost(h) ->
-                    extras += "instagram-completion" to runCatching { MediaCarouselExtractor.extractInstagram(url) }.getOrNull()
+                YtDlpEngine.isInstagramHost(h) -> {
+                    val igExtra = runCatching { MediaCarouselExtractor.extractInstagram(url) }.getOrNull()
+                    // 若主结果已拿到 Instagram 视频流，丢弃仅含单张封面图的补全结果，防止单视频误变 mixed
+                    val posterOnly = result.candidates.isNotEmpty() && igExtra != null &&
+                        igExtra.candidates.isEmpty() && igExtra.gallery.size <= 1 &&
+                        igExtra.gallery.all { it.type == "image" }
+                    if (igExtra != null && !posterOnly) extras += "instagram-completion" to igExtra
+                }
                 YtDlpEngine.isTikTokHost(h) ->
                     extras += "tiktok-completion" to runCatching { MediaCarouselExtractor.extractTikTok(url) }.getOrNull()
                 YtDlpEngine.isTwitterHost(h) ->
@@ -553,7 +566,9 @@ object LumenExtractors {
         36, 20, 34, 44, 52
     )
     @Volatile private var wbiKeys: Pair<String, String>? = null
+    @Volatile private var wbiKeysAt: Long = 0L
     @Volatile private var buvidCookie: String? = null
+    private const val WBI_KEY_TTL_MS = 6L * 60 * 60 * 1000
 
     /** 用户自己登录后保存的 B 站会话 + 匿名 buvid；只发给 bilibili.com 接口。 */
     private fun biliCookieHeader(): String =
@@ -578,9 +593,10 @@ object LumenExtractors {
         put("Accept-Language", "zh-CN,zh;q=0.9")
     }
 
-    /** 从 nav 接口取 img_key / sub_key（WBI 签名密钥），失败返回 null 走无签名回退。 */
-    private fun wbiKeys(): Pair<String, String>? {
-        wbiKeys?.let { return it }
+    /** 从 nav 接口取 img_key / sub_key（WBI 签名密钥，6 小时 TTL），失败返回 null 走无签名回退。 */
+    private fun wbiKeys(forceRefresh: Boolean = false): Pair<String, String>? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && wbiKeys != null && now - wbiKeysAt < WBI_KEY_TTL_MS) return wbiKeys
         val r = runCatching { http("https://api.bilibili.com/x/web-interface/nav", biliHeaders()) }.getOrNull()
         val img = r?.let { runCatching {
             JSONObject(it.body).optJSONObject("data")?.optJSONObject("wbi_img")?.optString("img_url")
@@ -590,9 +606,10 @@ object LumenExtractors {
         }.getOrNull() }
         val a = img?.substringAfterLast('/')?.substringBefore('.')
         val b = sub?.substringAfterLast('/')?.substringBefore('.')
-        if (a.isNullOrBlank() || b.isNullOrBlank()) return null
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return wbiKeys
         val k = a to b
         wbiKeys = k
+        wbiKeysAt = now
         return k
     }
 
@@ -653,8 +670,9 @@ object LumenExtractors {
     }
 
     private fun extractBilibili(url: String, part: Int?): Result {
+        // b23.tv 短链跳转不携带账号 SESSDATA Cookie，仅对 bilibili.com 接口发送登录态
         val resolved = if (hostOf(url).contains("b23.tv"))
-            runCatching { http(url, biliHeaders(), method = "HEAD").finalUrl }.getOrDefault(url) else url
+            runCatching { http(url, siteHeaders("bilibili.com", desktop = true), method = "HEAD").finalUrl }.getOrDefault(url) else url
         val bv = Regex("BV[0-9A-Za-z]{10}").find(resolved)?.value
         val av = Regex("(?i)av(\\d+)").find(resolved)?.groupValues?.get(1)
         if (bv == null && av == null)

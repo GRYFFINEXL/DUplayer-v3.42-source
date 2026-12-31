@@ -59,9 +59,15 @@ class DffSource private constructor(
         var aligned = (rawLen / group) * group
         if (aligned <= 0) aligned = (rawLen / spec.channelCount) * spec.channelCount
         val toRead = if (aligned > 0) aligned else rawLen
-        val n = input.read(buffer, offset, toRead)
-        if (n > 0) bytesRead += n
-        return n
+        var total = 0
+        while (total < toRead) {
+            val n = input.read(buffer, offset + total, toRead - total)
+            if (n <= 0) break
+            total += n
+        }
+        if (total == 0) return -1
+        bytesRead += total
+        return total
     }
 
     override fun close() {

@@ -65,15 +65,11 @@ val LocalIosOverlayBackdrop = staticCompositionLocalOf<PlatformBackdrop?> { null
  */
 @Composable
 fun ProvideIosLiquidGlass(content: @Composable () -> Unit) {
-    val ctx = LocalContext.current
-    val store = remember(ctx) { GlassStore(ctx) }
-    val cfg by store.config.collectAsState(initial = GlassConfig())
-    val tier = GlassCapabilities.current
-    // 开关关闭 / 低内存 / 省电 / 减弱透明度 → 关闭真玻璃，走纯色半透明降级
-    val enabled = cfg.mode == GlassMode.LIQUID && tier != GlassTier.TINT
-
-    // 外观滑杆：存储值变化时同步给绘制期读取的全局 Look，拖动时由滑杆直接写 live 值
-    LaunchedEffect(cfg.tint) { LiquidGlassLook.tint = cfg.tint }
+    val cfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+    val tier = com.duplayer.app.ui.glass.LocalGlassTier.current
+    // 仅在开启液态玻璃且具备 API 33+ 真折射能力时启用 Kyant layerBackdrop；
+    // API 31-32 (BLUR) 与 TINT/SYSTEM 自动走清晰稳定的降级外观，绝不误触发 AGSL 崩溃。
+    val enabled = cfg.mode == GlassMode.LIQUID && GlassCapabilities.canRefract(tier)
 
     val background = rememberLayerBackdrop()
     val contentLayer = rememberLayerBackdrop()

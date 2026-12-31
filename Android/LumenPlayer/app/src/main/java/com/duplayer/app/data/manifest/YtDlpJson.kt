@@ -143,6 +143,7 @@ object YtDlpJson {
         val images = ArrayList<GalleryItem>()
         val audios = ArrayList<VideoCandidate>()
         for (f in formats) {
+            if (f.opt("has_drm") == true || f.optString("has_drm").equals("true", ignoreCase = true)) continue
             val url = normalizeUrl(f.optString("url")) ?: continue
             val proto = f.optString("protocol").lowercase()
             val ext = f.optString("ext").lowercase().substringBefore('?')
@@ -201,13 +202,22 @@ object YtDlpJson {
             if (better) collapsed[key] = v
         }
         val collided = collapsed.values.toList()
-        val bestAudio = audios.sortedWith(
-            compareByDescending<VideoCandidate> { isM4a(it) }.thenByDescending { it.bitrateKbps ?: 0 }
-        ).firstOrNull()
+        val bestM4a = audios.filter { isM4a(it) }.maxByOrNull { it.bitrateKbps ?: 0 }
+        val bestWebm = audios.filter { !isM4a(it) }.maxByOrNull { it.bitrateKbps ?: 0 }
+        val bestAudio = bestM4a ?: bestWebm
         val paired = collided.map { v ->
-            if (v.acodec == "none" && bestAudio != null) {
-                v.copy(requiresSeparateAudio = true, audioUrl = bestAudio.url, audioHeaders = bestAudio.headers,
-                    compatibility = CompatibilityTier.SEPARATE_AUDIO)
+            val needAudio = v.acodec == "none" || v.requiresSeparateAudio
+            if (needAudio && bestAudio != null) {
+                val chosen = if (v.container == "webm" && bestWebm != null) bestWebm else (bestM4a ?: bestAudio)
+                val aMime = audioMimeOf(chosen)
+                v.copy(
+                    requiresSeparateAudio = true,
+                    audioUrl = chosen.url,
+                    audioHeaders = chosen.headers,
+                    audioMime = aMime,
+                    acodec = chosen.acodec?.takeIf { it.isNotBlank() && it != "none" } ?: v.acodec,
+                    compatibility = CompatibilityTier.SEPARATE_AUDIO
+                )
             } else v
         }
         // 有图有视频 → 保持 MIXED；只有一图一视频也算两个条目，绝不互相丢弃
@@ -375,6 +385,18 @@ object YtDlpJson {
     private fun isM4a(c: VideoCandidate): Boolean {
         val a = c.acodec.orEmpty().lowercase(); val e = c.container.orEmpty()
         return e == "m4a" || e == "mp4" || a.contains("mp4a") || a.contains("aac")
+    }
+
+    private fun audioMimeOf(c: VideoCandidate): String {
+        val a = c.acodec.orEmpty().lowercase()
+        val e = c.container.orEmpty().lowercase()
+        return when {
+            e == "webm" || e == "weba" || a.contains("opus") || a.contains("vorbis") -> "audio/webm"
+            e == "mp3" || a.contains("mp3") -> "audio/mpeg"
+            e == "ogg" -> "audio/ogg"
+            e == "flac" || a.contains("flac") -> "audio/flac"
+            else -> "audio/mp4"
+        }
     }
 
     private fun dimensions(f: JSONObject): Pair<Int, Int> {

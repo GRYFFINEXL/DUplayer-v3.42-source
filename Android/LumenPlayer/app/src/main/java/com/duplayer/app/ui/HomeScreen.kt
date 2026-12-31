@@ -38,10 +38,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duplayer.app.data.*
+import com.duplayer.app.ui.glass.GlassCapabilities
+import com.duplayer.app.ui.glass.GlassMode
 import com.duplayer.app.ui.glass.GlassRole
+import com.duplayer.app.ui.glass.LocalGlassConfig
+import com.duplayer.app.ui.glass.LocalGlassTier
 import com.duplayer.app.ui.glass.liquidGlass
 import com.duplayer.app.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -65,13 +71,17 @@ fun HomeScreen(
     val scanProgress by vm.scanProgress.collectAsState()
     val scanPhase by vm.scanPhase.collectAsState()
     val settings by vm.store.state.collectAsState()
+    val filteredEmpty by vm.isFilteredEmpty.collectAsState()
+    val glassCfg = LocalGlassConfig.current
+    val glassTier = LocalGlassTier.current
+    val glassActive = glassCfg.mode == GlassMode.LIQUID && GlassCapabilities.canRefract(glassTier)
+    val layout = LibraryLayout.from(settings.layoutMode)
 
     var actionItem by remember { mutableStateOf<MediaItem?>(null) }
     var exportItem by remember { mutableStateOf<MediaItem?>(null) }
     var exportResult by remember { mutableStateOf<String?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var layoutMenu by remember { mutableStateOf(false) }
-    // 列表滚动位置：退出播放页再回来保持原位置，不从最头开始（由 MainActivity 持有）
 
     val requestPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -84,9 +94,58 @@ fun HomeScreen(
     }
     val askPermission = { requestPerm.launch(perms) }
 
-    LaunchedEffect(Unit) { vm.setTab(settings.defaultTab) }
+    // v3.43：不再每次返回首页强制覆盖用户所选分类，保留当前分类/目录/滚动位置
+    LaunchedEffect(Unit) { vm.ensureMedia() }
     // 首启被通知权限弹窗顶掉后，回到前台会自动补一次请求；不再需要重启 App。
     MediaPermissionEffect(granted = granted, request = askPermission)
+
+    // 滚动方向驱动顶栏自动收起与恢复（向下滑动收起搜索框与目录条，向上滑动立即展开）
+    val headerCollapsedState = rememberScrollCollapsed(
+        indexProvider = {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemIndex
+                LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemIndex
+                LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemIndex
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemIndex
+            }
+        },
+        offsetProvider = {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemScrollOffset
+                LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemScrollOffset
+                LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemScrollOffset
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemScrollOffset
+            }
+        },
+        resetKey = Triple(layout, tab, folder)
+    )
+    var headerCollapsed by headerCollapsedState
+    val compactHeader = headerCollapsed && query.isBlank()
+
+    fun captureHomeAnchor() {
+        val (idx, off) = when (layout) {
+            LibraryLayout.GRID -> vm.scrollStates.grid.firstVisibleItemIndex to vm.scrollStates.grid.firstVisibleItemScrollOffset
+            LibraryLayout.LARGE -> vm.scrollStates.large.firstVisibleItemIndex to vm.scrollStates.large.firstVisibleItemScrollOffset
+            LibraryLayout.LIST -> vm.scrollStates.list.firstVisibleItemIndex to vm.scrollStates.list.firstVisibleItemScrollOffset
+            LibraryLayout.SHELF -> vm.scrollStates.shelf.firstVisibleItemIndex to vm.scrollStates.shelf.firstVisibleItemScrollOffset
+        }
+        val firstKey = if (layout == LibraryLayout.SHELF) "" else items.getOrNull(idx)?.let(::mediaStableKey).orEmpty()
+        vm.saveScrollSnapshot(layout.ordinal, idx, off, firstKey)
+    }
+
+    // 每次滚动停止时自动记录精确位置（index + offset + mediaKey），避免进程回收或切页后丢失
+    LaunchedEffect(layout, tab, folder, settings.sortMode, query) {
+        snapshotFlow {
+            when (layout) {
+                LibraryLayout.GRID -> vm.scrollStates.grid.isScrollInProgress
+                LibraryLayout.LARGE -> vm.scrollStates.large.isScrollInProgress
+                LibraryLayout.LIST -> vm.scrollStates.list.isScrollInProgress
+                LibraryLayout.SHELF -> vm.scrollStates.shelf.isScrollInProgress
+            }
+        }.distinctUntilChanged().filter { !it }.collect {
+            captureHomeAnchor()
+        }
+    }
 
     LaunchedEffect(exportItem) {
         val target = exportItem ?: return@LaunchedEffect
@@ -103,33 +162,57 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize()) {
         val wallpaper = rememberLayerBackdrop()
         val body = rememberLayerBackdrop()
-        Box(Modifier.matchParentSize().layerBackdrop(wallpaper)) {
+        Box(
+            Modifier.matchParentSize().then(
+                if (glassActive) Modifier.layerBackdrop(wallpaper) else Modifier
+            )
+        ) {
             AuroraBackground(intensity = settings.glowIntensity)
             CustomSkinBackdrop(LocalSkinImage.current)
         }
 
-        CompositionLocalProvider(LocalClassicBackdrop provides wallpaper) {
+        CompositionLocalProvider(LocalClassicBackdrop provides wallpaper.takeIf { glassActive }) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
                 val behind = rememberCombinedBackdrop(wallpaper, body)
-                val bar = classicGlass(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), behind)
-                Column((bar ?: Modifier.background(Color.Black.copy(0.72f)))
-                    .padding(horizontal = 16.dp, vertical = 12.dp).statusBarsPadding()) {
+                val bar = classicGlass(
+                    RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp),
+                    behind.takeIf { glassActive }
+                )
+                Column(
+                    (bar ?: Modifier.background(Color.Black.copy(0.76f)))
+                        .statusBarsPadding()
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (compactHeader) 8.dp else 12.dp
+                        )
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // v3.10：左上角换成正式 LOGO（保持 40dp 原比例，不放大）
                         androidx.compose.foundation.Image(
                             painter = androidx.compose.ui.res.painterResource(
                                 com.duplayer.app.R.drawable.ic_brand),
                             contentDescription = null,
-                            modifier = Modifier.size(40.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                            modifier = Modifier.size(if (compactHeader) 34.dp else 40.dp)
+                                .clip(RoundedCornerShape(if (compactHeader) 11.dp else 13.dp))
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("DuPlayer", fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                            Text("DuPlayer", fontSize = if (compactHeader) 17.sp else 19.sp,
+                                fontWeight = FontWeight.Bold,
                                 letterSpacing = 2.sp, color = Color.White)
-                            Text(T.subtitle, fontSize = 10.sp, color = Muted, letterSpacing = 1.sp)
+                            AnimatedVisibility(visible = !compactHeader) {
+                                Text(T.subtitle, fontSize = 10.sp, color = Muted, letterSpacing = 1.sp)
+                            }
+                        }
+                        if (compactHeader) {
+                            IconButton(
+                                onClick = { headerCollapsed = false },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.Search, T.search, tint = Cyan, modifier = Modifier.size(20.dp))
+                            }
                         }
                         Surface(
                             shape = RoundedCornerShape(20.dp), color = Color.White.copy(0.06f),
@@ -137,7 +220,7 @@ fun HomeScreen(
                             modifier = Modifier.liquidGlass(
                                 GlassRole.Capsule, RoundedCornerShape(20.dp))
                         ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(7.dp).clip(CircleShape).background(Green))
                                 Spacer(Modifier.width(6.dp))
@@ -145,35 +228,46 @@ fun HomeScreen(
                             }
                         }
                         Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = onSettings) {
+                        IconButton(onClick = { captureHomeAnchor(); onSettings() }) {
                             Icon(Icons.Default.Settings, T.settings, tint = Color.White)
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    AnimatedVisibility(
+                        visible = !compactHeader,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column {
+                            Spacer(Modifier.height(12.dp))
+                            val searchGlass = classicGlass(
+                                RoundedCornerShape(14.dp),
+                                behind.takeIf { glassActive }
+                            )
+                            OutlinedTextField(
+                                value = query, onValueChange = vm::setQuery,
+                                placeholder = { Text(T.search, fontSize = 13.sp, color = Muted) },
+                                leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) },
+                                trailingIcon = {
+                                    if (query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
+                                        Icon(Icons.Default.Close, null, tint = Muted, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().then(searchGlass ?: Modifier),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Cyan,
+                                    unfocusedBorderColor = Color.White.copy(if (searchGlass != null) 0.16f else 0.1f),
+                                    focusedContainerColor = if (searchGlass != null) Color.Transparent else Color.Black.copy(0.28f),
+                                    unfocusedContainerColor = if (searchGlass != null) Color.Transparent else Color.Black.copy(0.28f),
+                                    focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                                )
+                            )
+                        }
+                    }
 
-                    OutlinedTextField(
-                        value = query, onValueChange = vm::setQuery,
-                        placeholder = { Text(T.search, fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
-                                Icon(Icons.Default.Close, null, tint = Muted, modifier = Modifier.size(18.dp))
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Cyan,
-                            unfocusedBorderColor = Color.White.copy(0.1f),
-                            focusedContainerColor = Color.Black.copy(0.25f),
-                            unfocusedContainerColor = Color.Black.copy(0.25f),
-                            focusedTextColor = Color.White, unfocusedTextColor = Color.White
-                        )
-                    )
-
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(if (compactHeader) 7.dp else 10.dp))
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -187,10 +281,10 @@ fun HomeScreen(
                                     if (selected) Cyan.copy(0.6f) else Color.White.copy(0.08f)),
                                 modifier = Modifier.liquidGlass(
                                     GlassRole.Capsule, RoundedCornerShape(11.dp)),
-                                onClick = { vm.setTab(index) }
+                                onClick = { captureHomeAnchor(); vm.setTab(index) }
                             ) {
-                                Text(label, Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                                    fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                Text(label, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                                     color = if (selected) Color.White else Muted)
                             }
                         }
@@ -200,13 +294,18 @@ fun HomeScreen(
                                 Icon(Icons.Default.ViewQuilt, T.layout, tint = Cyan,
                                     modifier = Modifier.size(19.dp))
                             }
-                            DropdownMenu(expanded = layoutMenu, onDismissRequest = { layoutMenu = false },
-                                modifier = Modifier.background(Color(0xFF171722))) {
+                            DropdownMenu(
+                                expanded = layoutMenu,
+                                onDismissRequest = { layoutMenu = false },
+                                containerColor = if (glassActive) Color(0xCC141824) else Color(0xFF171722),
+                                border = BorderStroke(1.dp, Color.White.copy(if (glassActive) 0.16f else 0.08f))
+                            ) {
                                 LibraryLayout.entries.forEach { m ->
                                     DropdownMenuItem(
                                         text = { Text(m.label, color = if (settings.layoutMode == m.ordinal) Cyan else Color.White) },
                                         leadingIcon = { Icon(Icons.Default.Dashboard, null, tint = Muted) },
                                         onClick = {
+                                            captureHomeAnchor()
                                             vm.store.update { it.copy(layoutMode = m.ordinal) }
                                             layoutMenu = false
                                         }
@@ -221,22 +320,31 @@ fun HomeScreen(
                     }
 
                     val buckets = remember(all) { vm.buckets() }
-                    if (buckets.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            items(listOf(null to T.allFolders) +
-                                buckets.map { it.first to "${it.first} · ${it.second}" }) { (f, label) ->
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (folder == f) Violet.copy(0.24f) else Color.White.copy(0.045f),
-                                    border = BorderStroke(1.dp,
-                                        if (folder == f) Violet.copy(0.55f) else Color.White.copy(0.07f)),
-                                    modifier = Modifier.liquidGlass(
-                                        GlassRole.Capsule, RoundedCornerShape(20.dp)),
-                                    onClick = { vm.setFolder(f) }
-                                ) {
-                                    Text(label, Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        fontSize = 10.sp, color = if (folder == f) Color.White else Muted)
+                    AnimatedVisibility(
+                        visible = !compactHeader && buckets.isNotEmpty(),
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column {
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(
+                                state = vm.scrollStates.folderRow,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                items(listOf(null to T.allFolders) +
+                                    buckets.map { it.first to "${it.first} · ${it.second}" }) { (f, label) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = if (folder == f) Violet.copy(0.24f) else Color.White.copy(0.045f),
+                                        border = BorderStroke(1.dp,
+                                            if (folder == f) Violet.copy(0.55f) else Color.White.copy(0.07f)),
+                                        modifier = Modifier.liquidGlass(
+                                            GlassRole.Capsule, RoundedCornerShape(20.dp)),
+                                        onClick = { captureHomeAnchor(); vm.setFolder(f) }
+                                    ) {
+                                        Text(label, Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            fontSize = 10.sp, color = if (folder == f) Color.White else Muted)
+                                    }
                                 }
                             }
                         }
@@ -265,8 +373,10 @@ fun HomeScreen(
             }
         ) { pad ->
             val topPad = pad.calculateTopPadding()
-            Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())
-                .layerBackdrop(body)) {
+            Box(
+                Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())
+                    .then(if (glassActive) Modifier.layerBackdrop(body) else Modifier)
+            ) {
                 when {
                     loading -> Box(Modifier.fillMaxSize().padding(top = topPad), Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
@@ -293,6 +403,25 @@ fun HomeScreen(
                             )
                         }
                     }
+                    filteredEmpty -> Box(Modifier.fillMaxSize().padding(top = topPad), Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(32.dp)) {
+                            Icon(Icons.Default.FilterListOff, null, tint = Cyan.copy(0.75f),
+                                modifier = Modifier.size(56.dp))
+                            Spacer(Modifier.height(14.dp))
+                            Text(str("当前筛选下没有匹配文件", "No matches for current filters"),
+                                fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Spacer(Modifier.height(8.dp))
+                            Text(str("媒体库共有 ${all.size} 个文件，可一键清除搜索/分类/目录条件。",
+                                "Your library has ${all.size} files. Clear filters to view all."),
+                                fontSize = 12.sp, color = Muted)
+                            Spacer(Modifier.height(18.dp))
+                            Button(onClick = { vm.clearFilters(); headerCollapsed = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = Cyan)) {
+                                Text(str("清除筛选", "Clear filters"), color = Color.Black)
+                            }
+                        }
+                    }
                     items.isEmpty() -> Box(Modifier.fillMaxSize().padding(top = topPad), Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(32.dp)) {
@@ -317,11 +446,11 @@ fun HomeScreen(
                     }
                     else -> LibraryContent(
                         items = items,
-                        layout = LibraryLayout.from(settings.layoutMode),
+                        layout = layout,
                         settings = settings,
                         store = vm.store,
-                        listState = listState, gridState = gridState,
-                        onOpen = { m -> onPlay(m, items, PlayOptions()) },
+                        scrollStates = vm.scrollStates,
+                        onOpen = { m -> captureHomeAnchor(); onPlay(m, items, PlayOptions()) },
                         onLongPress = { m -> actionItem = m },
                         topPad = topPad
                     )
@@ -332,9 +461,14 @@ fun HomeScreen(
 
         // 导出提示
         if (exporting || exportResult != null) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.BottomCenter) {
-                Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFF171722).copy(0.96f),
-                    border = BorderStroke(1.dp, Cyan.copy(0.4f))) {
+            val exportShape = RoundedCornerShape(14.dp)
+            val exportGlass = classicGlass(exportShape)
+            Box(Modifier.fillMaxSize().navigationBarsPadding().padding(24.dp), contentAlignment = Alignment.BottomCenter) {
+                Box(
+                    exportGlass ?: Modifier.clip(exportShape)
+                        .background(Color(0xFF171722).copy(0.94f))
+                        .border(1.dp, Cyan.copy(0.4f), exportShape)
+                ) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (exporting) CircularProgressIndicator(color = Cyan, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
@@ -354,7 +488,7 @@ fun HomeScreen(
                 item = m,
                 store = vm.store,
                 onDismiss = { actionItem = null },
-                onPlay = { opt -> onPlay(m, items, opt); actionItem = null },
+                onPlay = { opt -> captureHomeAnchor(); onPlay(m, items, opt); actionItem = null },
                 onExport = { exportItem = m; actionItem = null }
             )
         }
@@ -369,8 +503,7 @@ private fun LibraryContent(
     layout: LibraryLayout,
     settings: PlayerSettings,
     store: SettingsStore,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    gridState: LazyGridState,
+    scrollStates: LibraryScrollStates,
     onOpen: (MediaItem) -> Unit,
     onLongPress: (MediaItem) -> Unit,
     topPad: androidx.compose.ui.unit.Dp = 0.dp
@@ -380,26 +513,28 @@ private fun LibraryContent(
             val columns = if (settings.gridColumns > 0)
                 GridCells.Fixed(settings.gridColumns) else GridCells.Adaptive(140.dp)
             LazyVerticalGrid(
-                state = gridState,
+                state = scrollStates.grid,
                 columns = columns,
-                contentPadding = PaddingValues(16.dp, 8.dp + topPad, 16.dp, 24.dp),
+                modifier = Modifier.navigationBarsPadding(),
+                contentPadding = PaddingValues(16.dp, 8.dp + topPad, 16.dp, 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(items, key = { "${it.id}_${it.type}" }) { item ->
+                items(items, key = { mediaStableKey(it) }) { item ->
                     MediaCard(item, settings.showFileSize, store, onOpen, onLongPress)
                 }
             }
         }
         LibraryLayout.LARGE -> {
             LazyVerticalGrid(
-                state = gridState,
+                state = scrollStates.large,
                 columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(14.dp, 8.dp + topPad, 14.dp, 24.dp),
+                modifier = Modifier.navigationBarsPadding(),
+                contentPadding = PaddingValues(14.dp, 8.dp + topPad, 14.dp, 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(items, key = { "${it.id}_${it.type}" }) { item ->
+                items(items, key = { mediaStableKey(it) }) { item ->
                     MediaCard(item, settings.showFileSize, store, onOpen, onLongPress,
                         big = true)
                 }
@@ -407,11 +542,12 @@ private fun LibraryContent(
         }
         LibraryLayout.LIST -> {
             LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(14.dp, 8.dp + topPad, 14.dp, 24.dp),
+                state = scrollStates.list,
+                modifier = Modifier.navigationBarsPadding(),
+                contentPadding = PaddingValues(14.dp, 8.dp + topPad, 14.dp, 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(items, key = { "${it.id}_${it.type}" }) { item ->
+                items(items, key = { mediaStableKey(it) }) { item ->
                     MediaListRow(item, settings.showFileSize, store, onOpen, onLongPress)
                 }
             }
@@ -419,8 +555,9 @@ private fun LibraryContent(
         LibraryLayout.SHELF -> {
             val groups = remember(items) { items.groupBy { it.bucket }.toList() }
             LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(0.dp, 8.dp + topPad, 0.dp, 24.dp),
+                state = scrollStates.shelf,
+                modifier = Modifier.navigationBarsPadding(),
+                contentPadding = PaddingValues(0.dp, 8.dp + topPad, 0.dp, 96.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(groups, key = { it.first }) { (bucket, list) ->
@@ -429,10 +566,11 @@ private fun LibraryContent(
                             fontWeight = FontWeight.Bold, color = Cyan,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         LazyRow(
+                            state = scrollStates.shelfRowFor(bucket),
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(list, key = { "${it.id}_${it.type}" }) { item ->
+                            items(list, key = { mediaStableKey(it) }) { item ->
                                 Box(Modifier.width(190.dp)) {
                                     MediaCard(item, settings.showFileSize, store, onOpen, onLongPress)
                                 }
@@ -626,7 +764,7 @@ private fun MediaActionDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(onClick = {
-                                onPlay(PlayOptions(startMs = store.getPosition(item.id),
+                                onPlay(PlayOptions(startMs = store.getPosition(item),
                                     forceSoft = soft, speed = speed, aspect = aspect.name))
                             }, modifier = Modifier.weight(1f)) {
                                 Text(T.resumePlay, fontSize = 11.sp, color = Color.White)

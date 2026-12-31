@@ -103,11 +103,8 @@ fun IosSettingsScreen(
         }
     }
 
-    val gstore = remember(storageContext) { com.duplayer.app.ui.glass.GlassStore(storageContext) }
-    val gscope = rememberCoroutineScope()
-    val gcfg by gstore.config.collectAsState(
-        initial = com.duplayer.app.ui.glass.GlassConfig()
-    )
+    val gcfg = com.duplayer.app.ui.glass.LocalGlassConfig.current
+    val gtier = com.duplayer.app.ui.glass.LocalGlassTier.current
 
     fun edit(block: (PlayerSettings) -> PlayerSettings) {
         store.update(block)
@@ -205,13 +202,13 @@ fun IosSettingsScreen(
                     ) {
                         Row(Modifier.fillMaxSize().padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            val bd = iosControlBackdrop()
+                            val bd = LocalIosOverlayBackdrop.current ?: iosControlBackdrop()
                             if (bd != null) {
                                 LiquidGlassIconButton(
                                     backdrop = bd,
                                     imageVector = Icons.Default.ArrowBack,
                                     tint = IosBlue,
-                                    modifier = Modifier.size(48.dp),
+                                    modifier = Modifier.size(44.dp),
                                     onClick = onBack
                                 )
                             } else {
@@ -367,17 +364,18 @@ fun IosSettingsScreen(
                                 notice = T.restored
                             }
                         )
+                        val glassHint = if (gtier == GlassTier.TINT)
+                            str("当前设备处于省电或低内存模式，已自动降级为半透明材质", "Power-save or low-memory active; degraded safely until restored")
+                        else str("开启后全界面玻璃材质增强：磨砂折射、边缘色散与高光", "Enhance glass across every screen: refraction, dispersion and highlights")
                         IosToggle(
                             title = str("启用液态玻璃", "Enable Liquid Glass"),
-                            subtitle = str("开启后全界面玻璃材质增强：磨砂折射、边缘色散与高光", "Enhance glass across every screen: refraction, dispersion and highlights"),
+                            subtitle = glassHint,
                             checked = gcfg.mode == com.duplayer.app.ui.glass.GlassMode.LIQUID,
                             onChange = { v ->
-                                gscope.launch {
-                                    gstore.setMode(
-                                        if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
-                                        else com.duplayer.app.ui.glass.GlassMode.SYSTEM
-                                    )
-                                }
+                                com.duplayer.app.ui.glass.GlassStateHolder.setMode(
+                                    if (v) com.duplayer.app.ui.glass.GlassMode.LIQUID
+                                    else com.duplayer.app.ui.glass.GlassMode.SYSTEM
+                                )
                                 notice = str("材质切换已生效", "Material applied")
                             }
                         )
@@ -388,14 +386,14 @@ fun IosSettingsScreen(
                                 modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp))
                             LiquidGlassLookSlider(
                                 stored = gcfg.tint,
-                                onCommit = { v -> gscope.launch { gstore.setTint(v) } }
+                                onCommit = { v -> com.duplayer.app.ui.glass.GlassStateHolder.setTint(v) }
                             )
                             IosSliderRow(
-                                title = str("通透度（其它皮肤）", "Translucency (other skins)"),
+                                title = str("高光与通透度", "Highlight & translucency"),
                                 valueText = "${(gcfg.intensity * 100).toInt()}%",
                                 value = gcfg.intensity,
                                 range = 0f..1f,
-                                onChange = { v -> gscope.launch { gstore.setIntensity(v) } }
+                                onChange = { v -> com.duplayer.app.ui.glass.GlassStateHolder.setIntensity(v) }
                             )
                         }
                         IosRow(
@@ -437,9 +435,6 @@ fun IosSettingsScreen(
                             onChange = { v -> edit { it.copy(audioOnlyMode = v) } }, divider = false)
                     }
                 }
-
-                // v3.38: USB exclusive output (Bit-perfect)
-                com.duplayer.app.ui.UsbExclusiveSettingsSection(engine)
 
                 // ===== 02 解码与性能 =====
                 if (domain == 2) {
@@ -555,6 +550,8 @@ fun IosSettingsScreen(
 
                 // ===== 05 音频 =====
                 if (domain == 5) {
+                    com.duplayer.app.ui.UsbExclusiveSettingsSection(engine)
+                    Spacer(Modifier.height(10.dp))
                     IosGroup(header = T.audioGroup) {
                         IosToggle(str("音量增强", "Volume boost"),
                             str("允许音量提升到 200%", "Allow up to 200%"), s.volumeBoost) { v ->
@@ -653,7 +650,7 @@ fun IosSettingsScreen(
                         }
                         IosChoice(str("排序方式", "Sort by"),
                             SortMode.entries.mapIndexed { i, m -> i to m.localizedLabel }, s.sortMode) { v ->
-                            edit { it.copy(sortMode = v) }; onRescan()
+                            edit { it.copy(sortMode = v) }
                         }
                         IosRow(T.scanNow, "$libraryCount ${T.fileUnit}",
                             onClick = onRescan, divider = false)

@@ -69,42 +69,49 @@ fun LiquidSlider(
         modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterStart
     ) {
-        val trackWidth = constraints.maxWidth
+        val trackWidth = constraints.maxWidth.coerceAtLeast(1)
+        val currentTrackWidth by androidx.compose.runtime.rememberUpdatedState(trackWidth)
+        val currentValue by androidx.compose.runtime.rememberUpdatedState(value)
+        val currentOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
+        val currentRange by androidx.compose.runtime.rememberUpdatedState(valueRange)
 
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         var didDrag by remember { mutableStateOf(false) }
-        val dampedDragAnimation = remember(animationScope) {
+        val dampedDragAnimation = remember(animationScope, valueRange) {
             DampedDragAnimation(
                 animationScope = animationScope,
-                initialValue = value(),
+                initialValue = value().coerceIn(valueRange),
                 valueRange = valueRange,
                 visibilityThreshold = visibilityThreshold,
                 initialScale = 1f,
                 pressedScale = 1.5f,
-                onDragStarted = {},
+                onDragStarted = { didDrag = false },
                 onDragStopped = {
                     if (didDrag) {
-                        onValueChange(targetValue)
+                        didDrag = false
+                        currentOnValueChange(targetValue.coerceIn(currentRange))
                     }
                 },
                 onDrag = { _, dragAmount ->
                     if (!didDrag) {
                         didDrag = dragAmount.x != 0f
                     }
-                    val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
-                    onValueChange(
-                        if (isLtr) (targetValue + delta).coerceIn(valueRange)
-                        else (targetValue - delta).coerceIn(valueRange)
+                    val r = currentRange
+                    val delta = (r.endInclusive - r.start) * (dragAmount.x / currentTrackWidth)
+                    currentOnValueChange(
+                        if (isLtr) (targetValue + delta).coerceIn(r)
+                        else (targetValue - delta).coerceIn(r)
                     )
                 }
             )
         }
         LaunchedEffect(dampedDragAnimation) {
-            snapshotFlow { value() }
-                .collectLatest { value ->
-                    if (dampedDragAnimation.targetValue != value) {
-                        dampedDragAnimation.updateValue(value)
+            snapshotFlow { currentValue() }
+                .collectLatest { v ->
+                    val clamped = v.coerceIn(currentRange)
+                    if (dampedDragAnimation.targetValue != clamped) {
+                        dampedDragAnimation.updateValue(clamped)
                     }
                 }
         }
@@ -116,13 +123,14 @@ fun LiquidSlider(
                     .background(trackColor)
                     .pointerInput(animationScope) {
                         detectTapGestures { position ->
-                            val delta = (valueRange.endInclusive - valueRange.start) * (position.x / trackWidth)
+                            val r = currentRange
+                            val delta = (r.endInclusive - r.start) * (position.x / currentTrackWidth)
                             val targetValue =
-                                (if (isLtr) valueRange.start + delta
-                                else valueRange.endInclusive - delta)
-                                    .coerceIn(valueRange)
+                                (if (isLtr) r.start + delta
+                                else r.endInclusive - delta)
+                                    .coerceIn(r)
                             dampedDragAnimation.animateToValue(targetValue)
-                            onValueChange(targetValue)
+                            currentOnValueChange(targetValue)
                         }
                     }
                     .height(6f.dp)
@@ -136,7 +144,7 @@ fun LiquidSlider(
                     .height(6f.dp)
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        val width = (constraints.maxWidth * dampedDragAnimation.progress).fastRoundToInt()
+                        val width = (constraints.maxWidth * dampedDragAnimation.progress.coerceIn(0f, 1f)).fastRoundToInt()
                         layout(width, placeable.height) {
                             placeable.place(0, 0)
                         }
@@ -147,8 +155,9 @@ fun LiquidSlider(
         Box(
             Modifier
                 .graphicsLayer {
+                    val prog = dampedDragAnimation.progress.coerceIn(0f, 1f)
                     translationX =
-                        (-size.width / 2f + trackWidth * dampedDragAnimation.progress)
+                        (-size.width / 2f + trackWidth * prog)
                             .fastCoerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f) * if (isLtr) 1f else -1f
                 }
                 .then(dampedDragAnimation.modifier)
@@ -167,12 +176,15 @@ fun LiquidSlider(
                     shape = { RoundedCornerShape(percent = 50) },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
-                        blur(8f.dp.toPx() * (1f - progress))
-                        lens(
-                            10f.dp.toPx() * progress,
-                            14f.dp.toPx() * progress,
-                            chromaticAberration = true
-                        )
+                        val blurPx = 8f.dp.toPx() * (1f - progress)
+                        if (blurPx > 0.5f) blur(blurPx)
+                        if (progress > 0.01f && size.minDimension > 4f) {
+                            lens(
+                                (10f.dp.toPx() * progress).coerceAtLeast(0.5f),
+                                (14f.dp.toPx() * progress).coerceAtLeast(1f),
+                                chromaticAberration = true
+                            )
+                        }
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress

@@ -34,11 +34,62 @@ class PlayerViewModel(
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
 
-    private val _tab = MutableStateFlow(store.state.value.defaultTab)
+    private val _tab = MutableStateFlow(store.loadHomePosition().tab)
     val tab: StateFlow<Int> = _tab
 
-    private val _folder = MutableStateFlow<String?>(null)
+    private val _folder = MutableStateFlow<String?>(store.loadHomePosition().folder)
     val folder: StateFlow<String?> = _folder
+
+    private val _searchOpen = MutableStateFlow(false)
+    val searchOpen: StateFlow<Boolean> = _searchOpen
+
+    /** v3.43：跨皮肤/跨播放页/跨进程重建持久的独立排版滚动状态（GRID/LARGE/LIST/SHELF 互不干扰） */
+    val scrollStates = com.duplayer.app.ui.LibraryScrollStates(
+        initialGridIndex = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.GRID.ordinal).index,
+        initialGridOffset = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.GRID.ordinal).offset,
+        initialLargeIndex = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.LARGE.ordinal).index,
+        initialLargeOffset = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.LARGE.ordinal).offset,
+        initialListIndex = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.LIST.ordinal).index,
+        initialListOffset = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.LIST.ordinal).offset,
+        initialShelfIndex = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.SHELF.ordinal).index,
+        initialShelfOffset = store.loadHomePosition(com.duplayer.app.ui.LibraryLayout.SHELF.ordinal).offset
+    )
+    val browsingRegistry = com.duplayer.app.ui.BrowsingPositionRegistry()
+
+    fun setSearchOpen(open: Boolean) { _searchOpen.value = open }
+
+    fun saveScrollSnapshot(
+        layoutOrdinal: Int,
+        index: Int,
+        offset: Int,
+        mediaKey: String = ""
+    ) {
+        val key = browsingRegistry.slotKey(
+            layoutOrdinal = layoutOrdinal,
+            tab = _tab.value,
+            folder = _folder.value,
+            sortMode = store.state.value.sortMode,
+            query = _query.value
+        )
+        browsingRegistry.save(key, index, offset, mediaKey)
+        store.saveHomePosition(
+            SettingsStore.SavedHomePosition(
+                layoutOrdinal = layoutOrdinal,
+                index = index,
+                offset = offset,
+                tab = _tab.value,
+                folder = _folder.value,
+                mediaKey = mediaKey
+            )
+        )
+    }
+
+    /** 排序变更时在内存中即时重排，无需触发慢速全盘重扫 */
+    fun rearrangeInMemory() {
+        val cur = _all.value
+        if (cur.isEmpty()) return
+        _all.value = MediaRepository.arrange(cur, store.state.value, emptyMap())
+    }
 
     private val _current = MutableStateFlow<MediaItem?>(null)
     val current: StateFlow<MediaItem?> = _current
@@ -102,6 +153,16 @@ class PlayerViewModel(
         // v3.17：先把上次扫描结果铺出来（封面/列表立即可见），再后台增量刷新。
         publish(ScanCache.load(app, store.state.value))
         refreshPermission()
+        // v3.43：排序变更时直接内存重排，无需触发全盘重扫且保留当前列表
+        viewModelScope.launch {
+            var lastSort = store.state.value.sortMode
+            store.state.collect { st ->
+                if (st.sortMode != lastSort) {
+                    lastSort = st.sortMode
+                    rearrangeInMemory()
+                }
+            }
+        }
     }
 
     fun refreshPermission() {
